@@ -1,0 +1,51 @@
+{
+  "botLevel": "MEDIUM",
+  "forgeLoadMs": 12248,
+  "games": [
+    {
+      "botTimeMs": 2091,
+      "choices": 70,
+      "deckBot": "casual-mono-green-ramp.txt",
+      "deckPerson": "casual-mono-red-burn.txt",
+      "seed": 1000,
+      "status": "finished",
+      "totalMs": 5604,
+      "turns": 12,
+      "winnerSeat": 1
+    },
+    {
+      "botTimeMs": 2387,
+      "choices": 91,
+      "deckBot": "casual-mono-black-sacrifice.txt",
+      "deckPerson": "casual-white-weenie.txt",
+      "seed": 1001,
+      "status": "finished",
+      "totalMs": 5202,
+      "turns": 16,
+      "winnerSeat": 1
+    },
+    {
+      "botTimeMs": 2216,
+      "choices": 109,
+      "deckBot": "casual-azorius-spells.txt",
+      "deckPerson": "casual-gruul-stompy.txt",
+      "seed": 1002,
+      "status": "finished",
+      "totalMs": 5382,
+      "turns": 23,
+      "winnerSeat": 1
+    }
+  ],
+  "heapAfterLoadMb": 123,
+  "heapMaxMb": 576,
+  "machine": "Google sdk_gphone64_x86_64, Android 15 (API 35), 4 cores, x86_64, heap class 192 MB, large heap 576 MB",
+  "peakHeapMb": 155,
+  "waitAfterChoiceMs": {
+    "count": 270,
+    "max": 410,
+    "mean": 56,
+    "p50": 32,
+    "p90": 143,
+    "p99": 347
+  }
+}

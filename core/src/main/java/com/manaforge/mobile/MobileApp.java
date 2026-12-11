@@ -1,0 +1,306 @@
+package com.manaforge.mobile;
+
+import com.manaforge.engine.api.EngineCatalog;
+import com.manaforge.engine.api.MatchEngine;
+import com.manaforge.engine.internal.MobileEngines;
+import com.manaforge.mobile.images.ImageCache;
+import com.manaforge.mobile.images.ImageDownloader;
+import com.manaforge.mobile.server.LocalServer;
+import com.manaforge.mobile.server.MobileApi;
+import com.manaforge.mobile.server.OfflineApi;
+import com.manaforge.mobile.server.RemoteProxy;
+import com.manaforge.mobile.store.AppStore;
+import com.manaforge.mobile.store.Catalog;
+import com.manaforge.mobile.store.Db;
+import com.manaforge.mobile.store.SqliteMatchJournal;
+import com.manaforge.mobile.sync.RemoteClient;
+import com.manaforge.mobile.sync.SyncService;
+import com.manaforge.mobile.sync.TokenUpdater;
+import com.manaforge.mobile.sync.UpdateChecker;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.BindException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Everything the phone runs, wired together: the stores, the engine (loading Forge in the background), the image
+ * cache, sync, updates and the local HTTP server the web view talks to. One per process.
+ *
+ * Online or offline is decided when the app starts and when the player changes the setting, never in the middle of
+ * a game: a connection that comes back triggers a sync, and the panel offers to go online.
+ */
+public final class MobileApp implements AutoCloseable {
+
+    /** The port the web view's origin uses. Fixed, so the UI's local storage (table preferences) survives restarts. */
+    public static final int PORT = 48620;
+    public static final String DEFAULT_SERVER = "https://manaforge.brunorocha.dev.br";
+    private static final long WATCH_SECONDS = 30;
+
+    private final Platform platform;
+    private final String forgeRevision;
+    private final Db appDb;
+    private final Db catalogDb;
+    private final AppStore store;
+    private final Catalog catalog;
+    private final SqliteMatchJournal journal;
+    private final MobileEngines engines;
+    private final ImageCache imageCache;
+    private final ImageDownloader images;
+    private final RemoteClient remote;
+    private final UpdateChecker updates;
+    private final SyncService sync;
+    private final LocalServer server;
+    private final ScheduledExecutorService watcher = Executors.newSingleThreadScheduledExecutor(task -> {
+        Thread thread = new Thread(task, "mobile-watcher");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private volatile RemoteProxy proxy;
+    private volatile boolean online;
+    private volatile boolean reachable;
+    private volatile int missingAll = -1;
+    private volatile String updateMessage;
+
+    public MobileApp(Platform platform, String forgeRevision) throws IOException {
+        this.platform = platform;
+        this.forgeRevision = forgeRevision;
+        File data = platform.dataDir();
+        data.mkdirs();
+
+        File catalogFile = new File(data, "catalog.db");
+        if (!catalogFile.isFile()) {
+            Files.copy(platform.bundledCatalog().toPath(), catalogFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        appDb = new Db(platform.openDatabase(new File(data, "app.db")));
+        catalogDb = new Db(platform.openDatabase(catalogFile));
+        store = new AppStore(appDb);
+        catalog = new Catalog(catalogDb);
+        store.seedStarterDecks(catalog);
+        journal = new SqliteMatchJournal(appDb);
+
+        engines = new MobileEngines(platform.forgeDir().getAbsolutePath(), forgeRevision, journal, catalog);
+        engines.startLoading();
+
+        imageCache = new ImageCache(new File(data, "images"), catalog);
+        images = new ImageDownloader(imageCache);
+
+        proxy = new RemoteProxy(serverUrl());
+        remote = new RemoteClient(this::serverUrl, () -> proxy.sessionCookie());
+        updates = new UpdateChecker(remote, platform.appVersionCode());
+        sync = new SyncService(store, remote, updates);
+        store.setting("session.cookie").ifPresent(cookie -> proxy.rememberCookie(cookie));
+
+        var offline = new OfflineApi(store, catalog, imageCache, engineAccess(), journal);
+        var mobile = new MobileApi(this);
+        server = startServer(offline, mobile);
+
+        reachable = platform.hasNetwork() && proxy.reachable();
+        online = "auto".equals(preferredMode()) && reachable;
+        watcher.scheduleWithFixedDelay(this::watch, WATCH_SECONDS, WATCH_SECONDS, TimeUnit.SECONDS);
+        watcher.execute(this::countMissingImages);
+        watcher.execute(this::refreshTokensWhenDue);
+        if (reachable) {
+            watcher.execute(sync::run);
+        }
+    }
+
+    private LocalServer startServer(OfflineApi offline, MobileApi mobile) throws IOException {
+        LocalServer.Mode mode = this::online;
+        try {
+            LocalServer started = new LocalServer(PORT, offline, mobile, platform.webRoot(), mode);
+            started.startServer();
+            return started;
+        } catch (BindException e) {
+            // Another copy holds the port (a second desktop runner); take any free one.
+            LocalServer started = new LocalServer(0, offline, mobile, platform.webRoot(), mode);
+            started.startServer();
+            return started;
+        }
+    }
+
+    /**
+     * Printed token cards come from Scryfall, not from the bundled catalog: fetched the first time there is a network,
+     * then once a week. Without them a token is drawn instead of shown as its card.
+     */
+    private void refreshTokensWhenDue() {
+        Instant last = store.setting("tokens.updated_at").map(Instant::parse).orElse(Instant.EPOCH);
+        boolean due = catalog.tokenCount() == 0 || last.isBefore(Instant.now().minus(Duration.ofDays(7)));
+        if (!due || !platform.hasNetwork()) {
+            return;
+        }
+        try {
+            int count = new TokenUpdater(catalog).refresh();
+            store.setSetting("tokens.updated_at", Instant.now().toString());
+            System.err.println("Token printings from Scryfall: " + count);
+            countMissingImages();
+        } catch (IOException e) {
+            System.err.println("Token printings could not be read; next try in half a minute: " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Every half minute: is the server there? When it comes back, sync. Fetches token cards when they are due. */
+    private void watch() {
+        refreshTokensWhenDue();
+        boolean was = reachable;
+        reachable = platform.hasNetwork() && proxy.reachable();
+        proxy.sessionCookie();
+        if (reachable && !was) {
+            sync.run();
+        }
+        String cookie = proxy.sessionCookie();
+        if (cookie != null) {
+            store.setSetting("session.cookie", cookie);
+        }
+    }
+
+    private void countMissingImages() {
+        missingAll = images.missing(catalog.all().stream().map(Catalog.Card::scryfallId).toList()).size()
+                + images.missing(catalog.tokenIds()).size();
+    }
+
+    private OfflineApi.Engines engineAccess() {
+        return new OfflineApi.Engines() {
+            @Override
+            public boolean ready() {
+                return engines.ready();
+            }
+
+            @Override
+            public MatchEngine engine() {
+                return engines.engine();
+            }
+
+            @Override
+            public EngineCatalog catalog() {
+                return engines.catalog();
+            }
+
+            @Override
+            public String forgeRevision() {
+                return forgeRevision;
+            }
+        };
+    }
+
+    // Mode and server ----------------------------------------------------------------------------------------------
+
+    public Optional<RemoteProxy> online() {
+        return online ? Optional.of(proxy) : Optional.empty();
+    }
+
+    public String preferredMode() {
+        return store.setting("mode").orElse("auto");
+    }
+
+    /** "auto" plays online whenever the server is reachable; "offline" always plays on the phone. */
+    public void setPreferredMode(String mode) {
+        store.setSetting("mode", "offline".equals(mode) ? "offline" : "auto");
+        reachable = platform.hasNetwork() && proxy.reachable();
+        online = "auto".equals(preferredMode()) && reachable;
+    }
+
+    public String serverUrl() {
+        return store.setting("server.url").orElse(DEFAULT_SERVER);
+    }
+
+    public void setServerUrl(String url) {
+        store.setSetting("server.url", url);
+        String cookie = proxy.sessionCookie();
+        proxy = new RemoteProxy(url);
+        if (cookie != null) {
+            proxy.rememberCookie(cookie);
+        }
+        setPreferredMode(preferredMode());
+    }
+
+    public boolean serverReachable() {
+        return reachable;
+    }
+
+    // Updates ------------------------------------------------------------------------------------------------------
+
+    /** Checks, downloads and verifies the newest app, then hands it to the installer. */
+    public void applyUpdate() throws IOException {
+        UpdateChecker.Check check = updates.check();
+        if (!check.available()) {
+            updateMessage = check.message();
+            return;
+        }
+        File apk = updates.download(check, new File(platform.dataDir(), "updates/manaforge-" + check.version() + ".apk"));
+        try {
+            platform.installUpdate(apk);
+            updateMessage = "The installer is open for version " + check.version() + ".";
+        } catch (Exception e) {
+            updateMessage = "Could not open the installer: " + e.getMessage();
+        }
+    }
+
+    public Optional<String> updateMessage() {
+        return Optional.ofNullable(updateMessage);
+    }
+
+    // Parts --------------------------------------------------------------------------------------------------------
+
+    public Platform platform() {
+        return platform;
+    }
+
+    public AppStore store() {
+        return store;
+    }
+
+    public Catalog catalog() {
+        return catalog;
+    }
+
+    public MobileEngines engines() {
+        return engines;
+    }
+
+    public ImageCache imageCache() {
+        return imageCache;
+    }
+
+    public ImageDownloader images() {
+        return images;
+    }
+
+    public SyncService sync() {
+        return sync;
+    }
+
+    public UpdateChecker updates() {
+        return updates;
+    }
+
+    public String forgeRevision() {
+        return forgeRevision;
+    }
+
+    public int missingAllEstimate() {
+        return Math.max(0, missingAll);
+    }
+    /** The address the web view opens. */
+    public String url() {
+        return "http://127.0.0.1:" + server.getListeningPort() + "/";
+    }
+
+    @Override
+    public void close() {
+        watcher.shutdownNow();
+        server.stop();
+        appDb.close();
+        catalogDb.close();
+    }
+}

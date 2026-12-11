@@ -1,0 +1,660 @@
+package com.manaforge.mobile.server;
+
+import com.google.gson.JsonObject;
+import com.manaforge.engine.api.EngineExceptions;
+import com.manaforge.engine.api.EngineTypes.BotLevel;
+import com.manaforge.engine.api.EngineTypes.FormatReport;
+import com.manaforge.engine.api.EngineTypes.MatchRecord;
+import com.manaforge.engine.api.EngineTypes.MatchSpec;
+import com.manaforge.engine.api.EngineTypes.MatchView;
+import com.manaforge.engine.api.EngineTypes.SeatSpec;
+import com.manaforge.engine.api.MatchEngine;
+import com.manaforge.engine.api.MatchJournal;
+import com.manaforge.mobile.images.ImageCache;
+import com.manaforge.mobile.store.AppStore;
+import com.manaforge.mobile.store.AppStore.Deck;
+import com.manaforge.mobile.store.AppStore.DeckCard;
+import com.manaforge.mobile.store.AppStore.SeatRow;
+import com.manaforge.mobile.store.AppStore.Table;
+import com.manaforge.mobile.store.Catalog;
+
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The ManaForge API (docs/API.md of ../mtg) answered on the phone, without the server: the player's profile, decks,
+ * card lookups and images, tables with bots and the match itself, run by the engine in this process.
+ *
+ * The rules of the boundary are the server's. The phone has one person, who always holds seat 0, and every choice
+ * still goes through MatchEngine.submitStep with the revision and prompt id of the pending prompt, so the engine
+ * rejects a stale answer (409) and an option it did not offer (422) exactly as it does on the server.
+ */
+public final class OfflineApi {
+
+    /** The phone's one person. The web UI compares ids; the server's own id is used once the phone has synced. */
+    static final long LOCAL_USER_ID = 1;
+    private static final Duration STREAM_POLL = Duration.ofSeconds(15);
+    private static final List<String> FORMATS = List.of("casual", "commander", "standard", "modern", "pauper", "pioneer");
+    private static final Map<String, String> BOT_NAMES = Map.of(
+            "easy", "Apprentice", "medium", "Duelist", "hard", "Veteran", "expert", "Master");
+
+    private record Route(String method, Pattern pattern, Handler handler) {}
+
+    @FunctionalInterface
+    private interface Handler {
+        Reply handle(Request request, Matcher path) throws IOException;
+    }
+
+    private final AppStore store;
+    private final Catalog catalog;
+    private final ImageCache images;
+    private final Engines engines;
+    private final MatchJournal journal;
+    private final TableEvents events = new TableEvents();
+    private final SecureRandom random = new SecureRandom();
+    private final List<Route> routes = new ArrayList<>();
+
+    /** The engine and its catalog, which may still be loading Forge's card database. */
+    public interface Engines {
+        boolean ready();
+
+        MatchEngine engine();
+
+        com.manaforge.engine.api.EngineCatalog catalog();
+
+        String forgeRevision();
+    }
+
+    public OfflineApi(AppStore store, Catalog catalog, ImageCache images, Engines engines, MatchJournal journal) {
+        this.store = store;
+        this.catalog = catalog;
+        this.images = images;
+        this.engines = engines;
+        this.journal = journal;
+
+        get("/api/health", (r, m) -> Reply.ok(health()));
+        get("/api/auth/me", (r, m) -> Reply.ok(Map.of("user", user())));
+        patch("/api/profile", (r, m) -> profile(r));
+        post("/api/auth/logout", (r, m) -> Reply.noContent());
+
+        get("/api/cards/search", (r, m) -> searchCards(r));
+        get("/api/cards/([^/]+)/image", (r, m) -> cardImage(m.group(1), r.param("size", "normal")));
+        get("/api/cards/([^/]+)/printings", (r, m) -> Reply.ok(Map.of("printings", List.of())));
+        get("/api/cards/([^/]+)", (r, m) -> Reply.ok(cardJson(catalog.byScryfallId(m.group(1))
+                .orElseThrow(() -> ApiException.notFound("Unknown card.")))));
+
+        get("/api/decks", (r, m) -> Reply.ok(Map.of("decks", "public".equals(r.param("scope", ""))
+                ? List.of() : store.decks().stream().map(this::deckSummary).toList())));
+        get("/api/decks/(\\d+)", (r, m) -> Reply.ok(deckDetail(deck(m.group(1)))));
+
+        get("/api/tables", (r, m) -> Reply.ok(Map.of("tables",
+                store.openTables().stream().map(this::tableSummary).toList())));
+        get("/api/tables/stream", (r, m) -> events.stream());
+        post("/api/tables", (r, m) -> createTable(r));
+        get("/api/tables/([A-Z0-9]+)", (r, m) -> Reply.ok(tableState(table(m.group(1)))));
+        post("/api/tables/([A-Z0-9]+)/close", (r, m) -> closeTable(table(m.group(1))));
+        put("/api/tables/([A-Z0-9]+)/seats/(\\d+)/deck", (r, m) -> seatDeck(table(m.group(1)),
+                Integer.parseInt(m.group(2)), r.json()));
+        post("/api/tables/([A-Z0-9]+)/seats/(\\d+)/bot", (r, m) -> seatBot(table(m.group(1)),
+                Integer.parseInt(m.group(2)), Json.string(r.json(), "level", "medium")));
+        delete("/api/tables/([A-Z0-9]+)/seats/(\\d+)", (r, m) -> emptySeat(table(m.group(1)),
+                Integer.parseInt(m.group(2))));
+        post("/api/tables/([A-Z0-9]+)/start", (r, m) -> start(table(m.group(1))));
+
+        get("/api/tables/([A-Z0-9]+)/match", (r, m) -> Reply.ok(matchEnvelope(currentView(m.group(1)))));
+        post("/api/tables/([A-Z0-9]+)/match/choices", (r, m) -> choose(m.group(1), r.json()));
+        get("/api/tables/([A-Z0-9]+)/match/options", (r, m) -> options(m.group(1), r));
+        post("/api/tables/([A-Z0-9]+)/match/concede", (r, m) -> concede(m.group(1)));
+        post("/api/tables/([A-Z0-9]+)/match/emotes", (r, m) -> Reply.noContent());
+        get("/api/tables/([A-Z0-9]+)/match/stream", (r, m) -> matchStream(m.group(1), r));
+
+        get("/api/matches", (r, m) -> Reply.ok(Map.of("matches", List.of())));
+    }
+
+    /** Answers the request, or empty when no offline route matches it (the caller then answers 503). */
+    public Optional<Reply> handle(Request request) throws IOException {
+        for (Route route : routes) {
+            if (!route.method().equals(request.method())) {
+                continue;
+            }
+            Matcher matcher = route.pattern().matcher(request.path());
+            if (matcher.matches()) {
+                return Optional.of(route.handler().handle(request, matcher));
+            }
+        }
+        return Optional.empty();
+    }
+
+    // Profile and health -------------------------------------------------------------------------------------------
+
+    private Map<String, Object> health() {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("status", "ok");
+        out.put("engine", engines.ready() ? "ready" : "loading");
+        out.put("catalog_printings", catalog.size());
+        out.put("forge_revision", engines.forgeRevision());
+        out.put("mode", "offline");
+        return out;
+    }
+
+    Map<String, Object> user() {
+        AppStore.Profile profile = store.profile();
+        var out = new LinkedHashMap<String, Object>();
+        out.put("id", LOCAL_USER_ID);
+        out.put("name", profile.name());
+        out.put("email", "");
+        out.put("title", profile.title());
+        out.put("avatar_icon", profile.avatarIcon());
+        out.put("avatar_color", profile.avatarColor());
+        out.put("default_sleeve", profile.defaultSleeve());
+        out.put("default_playmat", profile.defaultPlaymat());
+        out.put("card_art_mode", profile.cardArtMode());
+        out.put("created_at", profile.createdAt());
+        out.put("updated_at", profile.updatedAt());
+        return out;
+    }
+
+    private Reply profile(Request request) {
+        JsonObject body = request.json();
+        String name = Json.string(body, "name", null);
+        if (name != null && !name.isBlank()) {
+            store.renameProfile(name.strip(), null);
+        }
+        return Reply.ok(Map.of("user", user()));
+    }
+
+    // Cards --------------------------------------------------------------------------------------------------------
+
+    private Reply searchCards(Request request) {
+        String query = request.param("q", "");
+        int page = Math.max(1, request.intParam("page", 1));
+        int perPage = Math.min(60, Math.max(1, request.intParam("per_page", 24)));
+        var data = catalog.search(query, page, perPage).stream().map(OfflineApi::cardJson).toList();
+        return Reply.ok(Map.of("data", data, "meta", Map.of("page", page, "per_page", perPage,
+                "total", catalog.count(query))));
+    }
+
+    private Reply cardImage(String scryfallId, String size) throws IOException {
+        if (!ImageCache.SIZES.contains(size)) {
+            throw ApiException.invalid("size", "Unknown image size.");
+        }
+        try {
+            return Reply.bytes("image/jpeg", images.get(scryfallId, size))
+                    .header("Cache-Control", "public, max-age=31536000, immutable");
+        } catch (FileNotFoundException e) {
+            throw ApiException.notFound("Scryfall has no such image.");
+        } catch (ImageCache.Unreachable e) {
+            throw new ApiException(502, "Scryfall cannot be reached to download this image.");
+        }
+    }
+
+    static Map<String, Object> cardJson(Catalog.Card card) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("id", card.id());
+        out.put("scryfall_id", card.scryfallId());
+        out.put("name", card.name());
+        out.put("mana_cost", card.manaCost());
+        out.put("cmc", card.cmc());
+        out.put("type_line", card.typeLine());
+        out.put("oracle_text", card.oracleText());
+        out.put("flavor_text", card.flavorText());
+        out.put("colors", card.colors());
+        out.put("color_identity", card.colorIdentity());
+        out.put("power", card.power());
+        out.put("toughness", card.toughness());
+        out.put("loyalty", card.loyalty());
+        out.put("rarity", card.rarity());
+        out.put("set_code", card.setCode());
+        out.put("set_name", card.setName());
+        out.put("collector_number", card.collectorNumber());
+        out.put("artist", card.artist());
+        out.put("keywords", card.keywords());
+        return out;
+    }
+
+    /** A card the catalog does not know (an old catalog, a renamed card): its name and nothing else. */
+    private static Map<String, Object> unknownCard(DeckCard line) {
+        var card = new Catalog.Card(0, line.scryfallId() == null ? "" : line.scryfallId(), line.cardName(), "", 0, "",
+                "", null, "", "", null, null, null, "common", "", "", "", "", "", "", "");
+        return cardJson(card);
+    }
+
+    // Decks --------------------------------------------------------------------------------------------------------
+
+    private Deck deck(String id) {
+        return store.deck(Long.parseLong(id)).orElseThrow(() -> ApiException.notFound("Deck not found."));
+    }
+
+    private Map<String, Object> deckJson(Deck deck) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("id", deck.id());
+        out.put("user_id", LOCAL_USER_ID);
+        out.put("name", deck.name());
+        out.put("format", deck.format());
+        out.put("description", deck.description());
+        out.put("commander_name", deck.commanderName());
+        out.put("color_identity", deck.colorIdentity());
+        out.put("sleeve_style", deck.sleeveStyle());
+        out.put("playmat_style", deck.playmatStyle());
+        out.put("is_public", deck.isPublic());
+        out.put("created_at", deck.createdAt());
+        out.put("updated_at", deck.updatedAt());
+        return out;
+    }
+
+    private Map<String, Object> deckSummary(Deck deck) {
+        List<DeckCard> cards = store.deckCards(deck.id());
+        var out = new LinkedHashMap<String, Object>();
+        out.put("deck", deckJson(deck));
+        out.put("owner_name", store.profile().name());
+        out.put("total_cards", cards.stream().filter(card -> !"sideboard".equals(card.zone()))
+                .mapToInt(DeckCard::quantity).sum());
+        out.put("power", power());
+        out.put("cover", cover(cards));
+        out.put("legality", legality(deck));
+        out.put("value", null);
+        return out;
+    }
+
+    private Map<String, Object> deckDetail(Deck deck) {
+        List<DeckCard> cards = store.deckCards(deck.id());
+        var lines = new ArrayList<Map<String, Object>>();
+        for (DeckCard card : cards) {
+            Map<String, Object> cardJson = card.scryfallId() == null ? unknownCard(card)
+                    : catalog.byScryfallId(card.scryfallId()).map(OfflineApi::cardJson).orElseGet(() -> unknownCard(card));
+            var line = new LinkedHashMap<String, Object>();
+            line.put("id", card.id());
+            line.put("deck_id", deck.id());
+            line.put("card_id", cardJson.get("id"));
+            line.put("quantity", card.quantity());
+            line.put("zone", card.zone());
+            line.put("finish", card.finish());
+            line.put("custom_art_seed", null);
+            line.put("card", cardJson);
+            lines.add(line);
+        }
+        var out = new LinkedHashMap<String, Object>();
+        out.put("deck", deckJson(deck));
+        out.put("cards", lines);
+        out.put("power", power());
+        out.put("owner_name", store.profile().name());
+        out.put("can_edit", false);
+        out.put("legality", legality(deck));
+        out.put("value", null);
+        out.put("cover", cover(cards));
+        return out;
+    }
+
+    /** The server rates decks with its bracket calculator; offline the phone shows a neutral rating. */
+    private static Map<String, Object> power() {
+        return Map.of("bracket", 2, "label", "Core", "score", 0, "game_changers", 0, "combos", 0);
+    }
+
+    private Map<String, Object> cover(List<DeckCard> cards) {
+        DeckCard pick = cards.stream().filter(card -> "commander".equals(card.zone()) && card.scryfallId() != null)
+                .findFirst()
+                .orElse(cards.stream().filter(card -> card.scryfallId() != null && !isBasic(card.cardName()))
+                        .findFirst().orElse(null));
+        if (pick == null) {
+            return null;
+        }
+        return Map.of("scryfall_id", pick.scryfallId(), "name", pick.cardName(),
+                "is_commander", "commander".equals(pick.zone()));
+    }
+
+    private Map<String, Object> legality(Deck deck) {
+        if (!engines.ready() || "casual".equals(deck.format())) {
+            return "casual".equals(deck.format()) ? Map.of("legal", true, "problems", List.of()) : null;
+        }
+        try {
+            List<DeckCard> cards = store.deckCards(deck.id());
+            var lines = new com.manaforge.engine.api.EngineTypes.DeckLines(
+                    refs(cards, "mainboard"), refs(cards, "sideboard"), refs(cards, "commander"));
+            FormatReport report = engines.catalog().formatReport(deck.format(), lines);
+            var problems = new ArrayList<String>(report.deckProblems());
+            problems.addAll(report.cardProblems());
+            return Map.of("legal", problems.isEmpty(), "problems", problems);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static List<com.manaforge.engine.api.EngineTypes.CardRef> refs(List<DeckCard> cards, String zone) {
+        return cards.stream().filter(card -> zone.equals(card.zone()))
+                .map(card -> new com.manaforge.engine.api.EngineTypes.CardRef(card.cardName(), "", "", card.quantity()))
+                .toList();
+    }
+
+    private static boolean isBasic(String name) {
+        return List.of("Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes").contains(name);
+    }
+
+    // Tables -------------------------------------------------------------------------------------------------------
+
+    private Table table(String code) {
+        return store.table(code).filter(table -> !"closed".equals(table.status()))
+                .orElseThrow(() -> ApiException.notFound("Table not found."));
+    }
+
+    private Map<String, Object> tableJson(Table table, boolean withSeats) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("id", table.id());
+        out.put("code", table.code());
+        out.put("host_user_id", LOCAL_USER_ID);
+        out.put("name", table.name());
+        out.put("format", table.format());
+        out.put("max_players", table.maxPlayers());
+        out.put("starting_life", table.startingLife());
+        out.put("bracket_min", null);
+        out.put("bracket_max", null);
+        out.put("max_deck_price", null);
+        out.put("clock_seconds", table.clockSeconds());
+        out.put("status", table.status());
+        if (withSeats) {
+            out.put("seats", seatsJson(table));
+        }
+        out.put("created_at", table.createdAt());
+        out.put("updated_at", table.updatedAt());
+        return out;
+    }
+
+    private List<Map<String, Object>> seatsJson(Table table) {
+        var out = new ArrayList<Map<String, Object>>();
+        for (SeatRow seat : store.seats(table.code())) {
+            var json = new LinkedHashMap<String, Object>();
+            boolean bot = "bot".equals(seat.holder());
+            Optional<Deck> deck = seat.deckId() == null ? Optional.empty() : store.deck(seat.deckId());
+            json.put("seat", seat.seat());
+            json.put("user_id", "person".equals(seat.holder()) ? LOCAL_USER_ID : null);
+            json.put("deck_id", deck.map(Deck::id).orElse(null));
+            json.put("deck_name", deck.map(Deck::name).orElse(null));
+            json.put("owner_name", seat.holder() == null ? null
+                    : "person".equals(seat.holder()) ? store.profile().name() : seat.ownerName());
+            json.put("is_bot", bot);
+            json.put("bot_level", bot ? seat.botLevel() : null);
+            json.put("sleeve", deck.map(Deck::sleeveStyle).orElse(bot ? "crimson" : null));
+            out.add(json);
+        }
+        return out;
+    }
+
+    private Map<String, Object> tableSummary(Table table) {
+        Map<String, Object> out = tableJson(table, true);
+        out.put("host_name", store.profile().name());
+        return out;
+    }
+
+    private Map<String, Object> tableState(Table table) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("table", tableJson(table, false));
+        out.put("host_user_id", LOCAL_USER_ID);
+        out.put("seats", seatsJson(table));
+        Optional<MatchRecord> open = journal.findOpenByTable(table.code());
+        out.put("match_status", open.map(MatchRecord::status).orElse(null));
+        out.put("last_match", open.isPresent() ? null : journal.findLatestByTable(table.code())
+                .filter(record -> "finished".equals(record.status()) || "error".equals(record.status()))
+                .map(record -> {
+                    var last = new LinkedHashMap<String, Object>();
+                    last.put("status", record.status());
+                    last.put("winner_seat", record.winnerSeat());
+                    last.put("winner_name", record.winnerSeat() == null ? null
+                            : record.seats().get(record.winnerSeat()).name());
+                    return last;
+                }).orElse(null));
+        out.put("invite_token", null);
+        return out;
+    }
+
+    private Reply createTable(Request request) {
+        JsonObject body = request.json();
+        String name = Json.string(body, "name", "").strip();
+        if (name.isEmpty()) {
+            throw ApiException.invalid("name", "Give the table a name.");
+        }
+        String format = Json.string(body, "format", "casual").toLowerCase(Locale.ROOT);
+        if (!FORMATS.contains(format)) {
+            throw ApiException.invalid("format", "Unknown format.");
+        }
+        Long players = Json.number(body, "max_players");
+        int maxPlayers = players == null ? 2 : players.intValue();
+        if (maxPlayers < 2 || maxPlayers > 4) {
+            throw ApiException.invalid("max_players", "A table has two to four seats.");
+        }
+        Long life = Json.number(body, "starting_life");
+        int startingLife = life != null ? life.intValue() : "commander".equals(format) ? 40 : 20;
+        Long clock = Json.number(body, "clock_seconds");
+        Table table = store.createTable(name, format, maxPlayers, startingLife,
+                clock == null || clock <= 0 ? null : clock.intValue(), store.profile().name());
+        events.changed(table.code());
+        return Reply.created(Map.of("table", tableJson(table, false)));
+    }
+
+    private Reply closeTable(Table table) {
+        journal.findOpenByTable(table.code()).ifPresent(open -> journal.setStatus(open.matchId(), "abandoned"));
+        store.touchTable(table.code(), "closed");
+        events.changed(table.code());
+        return Reply.noContent();
+    }
+
+    private void requireNoOpenMatch(Table table) {
+        if (journal.findOpenByTable(table.code()).isPresent()) {
+            throw ApiException.conflict("A match is open on this table.");
+        }
+    }
+
+    private SeatRow seat(Table table, int seat) {
+        return store.seats(table.code()).stream().filter(row -> row.seat() == seat).findFirst()
+                .orElseThrow(() -> ApiException.notFound("Seat not found."));
+    }
+
+    private Reply seatDeck(Table table, int seatNumber, JsonObject body) {
+        requireNoOpenMatch(table);
+        SeatRow seat = seat(table, seatNumber);
+        Long deckId = Json.number(body, "deck_id");
+        Deck deck = deckId == null ? null : store.deck(deckId)
+                .orElseThrow(() -> ApiException.invalid("deck_id", "Deck not found."));
+        if (deck != null && !formatFits(table, deck)) {
+            throw ApiException.invalid("deck_id", "This deck is not of the table's format.");
+        }
+        store.setSeat(table.code(), seatNumber, seat.holder(), deck == null ? null : deck.id(), seat.botLevel(),
+                seat.ownerName());
+        events.changed(table.code());
+        return Reply.ok(Map.of("table", tableJson(table, false), "seats", seatsJson(table)));
+    }
+
+    private Reply seatBot(Table table, int seatNumber, String level) {
+        requireNoOpenMatch(table);
+        String lower = level.toLowerCase(Locale.ROOT);
+        if (!BOT_NAMES.containsKey(lower)) {
+            throw ApiException.invalid("level", "Unknown bot level.");
+        }
+        SeatRow seat = seat(table, seatNumber);
+        if ("person".equals(seat.holder())) {
+            throw ApiException.conflict("A person holds this seat.");
+        }
+        Long deckId = seat.deckId();
+        if (deckId == null) {
+            List<Deck> fitting = store.decks().stream().filter(deck -> formatFits(table, deck)).toList();
+            deckId = fitting.isEmpty() ? null : fitting.get(ThreadLocalRandom.current().nextInt(fitting.size())).id();
+        }
+        store.setSeat(table.code(), seatNumber, "bot", deckId, lower, BOT_NAMES.get(lower));
+        events.changed(table.code());
+        return Reply.ok(Map.of("table", tableJson(table, false), "seats", seatsJson(table)));
+    }
+
+    private Reply emptySeat(Table table, int seatNumber) {
+        requireNoOpenMatch(table);
+        if (seatNumber == 0) {
+            throw ApiException.conflict("The host's seat cannot be emptied.");
+        }
+        seat(table, seatNumber);
+        store.setSeat(table.code(), seatNumber, null, null, null, null);
+        events.changed(table.code());
+        return Reply.ok(Map.of("table", tableJson(table, false), "seats", seatsJson(table)));
+    }
+
+    /** Commander tables take Commander decks; other tables take decks of their format, or any non-Commander deck when casual. */
+    private static boolean formatFits(Table table, Deck deck) {
+        if ("casual".equals(table.format())) {
+            return !"commander".equals(deck.format());
+        }
+        return table.format().equals(deck.format());
+    }
+
+    // Match --------------------------------------------------------------------------------------------------------
+
+    private Reply start(Table table) {
+        requireNoOpenMatch(table);
+        if (!engines.ready()) {
+            throw new ApiException(503, "Forge is still loading its cards. Try again in a few seconds.");
+        }
+        var seats = new ArrayList<SeatSpec>();
+        for (SeatRow seat : store.seats(table.code())) {
+            if (seat.holder() == null || seat.deckId() == null) {
+                throw ApiException.invalid("deck_id", "Every seat needs a player and a deck.");
+            }
+            boolean person = "person".equals(seat.holder());
+            seats.add(new SeatSpec(person ? store.profile().name() : seat.ownerName(), person,
+                    store.deckSpec(seat.deckId()), person ? null : BotLevel.valueOf(seat.botLevel().toUpperCase(Locale.ROOT))));
+        }
+        String matchId = "m_" + Long.toString(System.currentTimeMillis(), 36) + Integer.toString(random.nextInt(1 << 30), 36);
+        MatchView view = engines.engine().start(new MatchSpec(matchId, table.code(), random.nextLong(), seats,
+                table.clockSeconds()));
+        store.touchTable(table.code(), null);
+        events.changed(table.code());
+        return Reply.created(Map.of("match", view));
+    }
+
+    private MatchView currentView(String code) {
+        table(code);
+        return journal.findOpenByTable(code).map(open -> engines.engine().view(open.matchId(), 0)).orElse(null);
+    }
+
+    private static Map<String, Object> matchEnvelope(MatchView view) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("match", view);
+        return out;
+    }
+
+    private String openMatchId(String code) {
+        table(code);
+        return journal.findOpenByTable(code).map(MatchRecord::matchId)
+                .orElseThrow(() -> ApiException.notFound("No match is open on this table."));
+    }
+
+    private Reply choose(String code, JsonObject body) {
+        String matchId = openMatchId(code);
+        Long revision = Json.number(body, "revision");
+        Long promptId = Json.number(body, "prompt_id");
+        Long optionId = Json.number(body, "option_id");
+        if (revision == null || promptId == null || optionId == null) {
+            throw new ApiException(422, "revision, prompt_id and option_id are required.");
+        }
+        MatchView view = engines.engine().submitStep(matchId, 0, revision, promptId, optionId.intValue());
+        if (!"running".equals(view.status())) {
+            journal.setStatus(matchId, view.status());
+            events.changed(code);
+        }
+        store.touchTable(code, null);
+        return Reply.ok(matchEnvelope(view));
+    }
+
+    private Reply options(String code, Request request) {
+        String matchId = openMatchId(code);
+        long promptId = Long.parseLong(request.param("prompt_id", "-1"));
+        return Reply.ok(Map.of("options", engines.engine().searchOptions(matchId, 0, promptId, request.param("q", ""),
+                request.intParam("limit", 50))));
+    }
+
+    private Reply concede(String code) {
+        String matchId = openMatchId(code);
+        MatchView view = engines.engine().concede(matchId, 0);
+        if (view.finished()) {
+            throw ApiException.conflict("The match is over.");
+        }
+        events.changed(code);
+        return Reply.ok(matchEnvelope(view));
+    }
+
+    /** Sends every frame of the seat's view as it is published, as the server's match stream does. */
+    private Reply matchStream(String code, Request request) {
+        String matchId = openMatchId(code);
+        long since = Long.parseLong(request.param("since", "-1"));
+        MatchEngine engine = engines.engine();
+        return EventStream.open("match-stream-" + code, out -> {
+            MatchView current = engine.view(matchId, 0);
+            long frame = current.frame();
+            if (current.revision() > since) {
+                out.event("match", Json.write(current));
+            }
+            while (true) {
+                Optional<MatchView> next = engine.awaitChange(matchId, 0, frame, STREAM_POLL);
+                if (next.isEmpty()) {
+                    out.comment("keepalive");
+                    continue;
+                }
+                MatchView view = next.get();
+                frame = view.frame();
+                out.event("match", Json.write(view));
+                if (view.finished() || "error".equals(view.status())) {
+                    journal.setStatus(matchId, view.status());
+                    events.changed(code);
+                    return;
+                }
+            }
+        });
+    }
+
+    /** Engine refusals in the server's statuses. */
+    static ApiException fromEngine(RuntimeException failure) {
+        if (failure instanceof EngineExceptions.StaleChoice) {
+            return new ApiException(409, failure.getMessage());
+        }
+        if (failure instanceof EngineExceptions.IllegalChoice) {
+            return new ApiException(422, failure.getMessage());
+        }
+        if (failure instanceof EngineExceptions.UnsupportedDeck unsupported) {
+            return new ApiException(422, failure.getMessage(), null, unsupported.unresolved());
+        }
+        if (failure instanceof EngineExceptions.EngineUnavailable) {
+            return new ApiException(503, failure.getMessage());
+        }
+        if (failure instanceof EngineExceptions.MatchNotFound) {
+            return new ApiException(404, failure.getMessage());
+        }
+        return null;
+    }
+
+    // Routing ------------------------------------------------------------------------------------------------------
+
+    private void get(String path, Handler handler) {
+        routes.add(new Route("GET", Pattern.compile(path), handler));
+    }
+
+    private void post(String path, Handler handler) {
+        routes.add(new Route("POST", Pattern.compile(path), handler));
+    }
+
+    private void put(String path, Handler handler) {
+        routes.add(new Route("PUT", Pattern.compile(path), handler));
+    }
+
+    private void patch(String path, Handler handler) {
+        routes.add(new Route("PATCH", Pattern.compile(path), handler));
+    }
+
+    private void delete(String path, Handler handler) {
+        routes.add(new Route("DELETE", Pattern.compile(path), handler));
+    }
+}

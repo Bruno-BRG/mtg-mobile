@@ -1,0 +1,226 @@
+package com.manaforge.mobile.server;
+
+import com.manaforge.mobile.util.Io;
+import fi.iki.elonen.NanoHTTPD;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The HTTP server inside the app, on 127.0.0.1 only. The web view loads the ManaForge web UI from here, and the UI's
+ * /api requests come back here: to the phone's own API offline, or on to the ManaForge server online. /api/mobile is
+ * the phone's own (images, sync, updates) and is always answered here.
+ */
+public final class LocalServer extends NanoHTTPD {
+
+    /** Where the web UI's files come from: the APK's assets on Android, a folder on a desktop. */
+    public interface WebRoot {
+        Optional<InputStream> open(String path) throws IOException;
+    }
+
+    /** Decides per request who answers /api. */
+    public interface Mode {
+        /** The proxy to the server when the phone plays online, else empty. */
+        Optional<RemoteProxy> online();
+    }
+
+    private static final Map<String, String> TYPES = Map.ofEntries(
+            Map.entry("html", "text/html; charset=utf-8"), Map.entry("js", "text/javascript; charset=utf-8"),
+            Map.entry("mjs", "text/javascript; charset=utf-8"), Map.entry("css", "text/css; charset=utf-8"),
+            Map.entry("json", "application/json"), Map.entry("webmanifest", "application/manifest+json"),
+            Map.entry("svg", "image/svg+xml"), Map.entry("png", "image/png"), Map.entry("jpg", "image/jpeg"),
+            Map.entry("jpeg", "image/jpeg"), Map.entry("webp", "image/webp"), Map.entry("ico", "image/x-icon"),
+            Map.entry("woff2", "font/woff2"), Map.entry("woff", "font/woff"), Map.entry("mp3", "audio/mpeg"),
+            Map.entry("ogg", "audio/ogg"), Map.entry("wav", "audio/wav"), Map.entry("txt", "text/plain"),
+            Map.entry("wgsl", "text/plain"), Map.entry("glb", "model/gltf-binary"));
+
+    private final OfflineApi offline;
+    private final MobileApi mobile;
+    private final WebRoot web;
+    private final Mode mode;
+
+    public LocalServer(int port, OfflineApi offline, MobileApi mobile, WebRoot web, Mode mode) {
+        super("127.0.0.1", port);
+        this.offline = offline;
+        this.mobile = mobile;
+        this.web = web;
+        this.mode = mode;
+    }
+
+    public void startServer() throws IOException {
+        start(SOCKET_READ_TIMEOUT, true);
+    }
+
+    /**
+     * NanoHTTPD gzips every text answer the client accepts gzip for, and its gzip stream holds bytes back until it has
+     * enough to compress. An event stream then never reaches the web view's EventSource, and the table stops
+     * following the match. Event streams go out uncompressed.
+     */
+    @Override
+    protected boolean useGzipWhenAccepted(Response response) {
+        String type = response.getMimeType();
+        return type != null && !type.toLowerCase(Locale.ROOT).startsWith("text/event-stream")
+                && super.useGzipWhenAccepted(response);
+    }
+
+    @Override
+    public Response serve(IHTTPSession session) {
+        String path = session.getUri();
+        try {
+            if (path.startsWith("/api/")) {
+                return send(api(session, path));
+            }
+            return send(staticFile(path));
+        } catch (ApiException e) {
+            return send(error(e));
+        } catch (RuntimeException e) {
+            ApiException mapped = OfflineApi.fromEngine(e);
+            if (mapped != null) {
+                return send(error(mapped));
+            }
+            e.printStackTrace();
+            return send(error(new ApiException(500, "Unexpected error: " + e)));
+        } catch (IOException e) {
+            return send(error(new ApiException(502, "No connection: " + e.getMessage())));
+        }
+    }
+
+    private Reply api(IHTTPSession session, String path) throws IOException {
+        Request request = request(session, path);
+        if (path.startsWith("/api/mobile/")) {
+            return mobile.handle(request).orElseThrow(() -> ApiException.notFound("Unknown route."));
+        }
+        Optional<RemoteProxy> online = mode.online();
+        // Card images are served from the phone's cache in both modes; online the cache fills from Scryfall.
+        boolean image = path.startsWith("/api/cards/") && path.endsWith("/image");
+        if (online.isPresent() && !image) {
+            return online.get().forward(request, session.getQueryParameterString());
+        }
+        return offline.handle(request).orElseThrow(ApiException::needsServer);
+    }
+
+    private static Request request(IHTTPSession session, String path) throws IOException {
+        var query = new HashMap<String, String>();
+        for (Map.Entry<String, List<String>> entry : session.getParameters().entrySet()) {
+            if (!entry.getValue().isEmpty()) {
+                query.put(entry.getKey(), entry.getValue().get(0));
+            }
+        }
+        String body = "";
+        String length = session.getHeaders().get("content-length");
+        if (length != null && Integer.parseInt(length) > 0) {
+            byte[] bytes = new byte[Integer.parseInt(length)];
+            InputStream in = session.getInputStream();
+            int read = 0;
+            while (read < bytes.length) {
+                int n = in.read(bytes, read, bytes.length - read);
+                if (n < 0) {
+                    break;
+                }
+                read += n;
+            }
+            body = new String(bytes, 0, read, StandardCharsets.UTF_8);
+        }
+        return new Request(session.getMethod().name(), path, query, body, new LinkedHashMap<>(session.getHeaders()));
+    }
+
+    /** The web UI's files. Unknown paths are client routes of the single-page app, so they get index.html. */
+    private Reply staticFile(String path) throws IOException {
+        String clean = path.equals("/") ? "/index.html" : path;
+        if (clean.contains("..")) {
+            throw ApiException.notFound("Not found");
+        }
+        // The UI's service worker would cache this origin's files across app updates; the app serves them itself,
+        // so the worker it gets removes itself.
+        if (clean.equals("/sw.js")) {
+            return Reply.bytes("text/javascript", "self.registration.unregister();".getBytes(StandardCharsets.UTF_8))
+                    .header("Cache-Control", "no-store");
+        }
+        Optional<InputStream> file = web.open(clean.substring(1));
+        String name = clean;
+        if (file.isEmpty()) {
+            if (clean.lastIndexOf('.') > clean.lastIndexOf('/')) {
+                throw ApiException.notFound("Not found");
+            }
+            file = web.open("index.html");
+            name = "/index.html";
+        }
+        try (InputStream in = file.orElseThrow(() -> ApiException.notFound("Not found"))) {
+            byte[] bytes = Io.readAll(in);
+            if (name.equals("/index.html")) {
+                bytes = MobileShell.inject(new String(bytes, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
+                return Reply.bytes(TYPES.get("html"), bytes).header("Cache-Control", "no-store");
+            }
+            String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+            Reply reply = Reply.bytes(TYPES.getOrDefault(extension, "application/octet-stream"), bytes);
+            return name.startsWith("/assets/") ? reply.header("Cache-Control", "public, max-age=31536000, immutable") : reply;
+        }
+    }
+
+    private static Reply error(ApiException e) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("message", e.getMessage());
+        if (e.errors != null) {
+            body.put("errors", e.errors);
+        }
+        if (e.unresolved != null) {
+            body.put("unresolved", e.unresolved);
+        }
+        return Reply.json(e.status, body);
+    }
+
+    private static Response send(Reply reply) {
+        Response.IStatus status = status(reply.status());
+        Response response;
+        if (reply.stream() != null) {
+            response = new MultiCookieResponse(status, reply.contentType(), reply.stream(), -1);
+            response.setChunkedTransfer(true);
+        } else {
+            response = new MultiCookieResponse(status, reply.contentType(), new ByteArrayInputStream(reply.body()),
+                    reply.body().length);
+        }
+        response.setGzipEncoding(false);
+        reply.headers().forEach(response::addHeader);
+        return response;
+    }
+
+    private static Response.IStatus status(int code) {
+        for (Response.Status known : Response.Status.values()) {
+            if (known.getRequestStatus() == code) {
+                return known;
+            }
+        }
+        return new Response.IStatus() {
+            @Override
+            public String getDescription() {
+                return code + " Status";
+            }
+
+            @Override
+            public int getRequestStatus() {
+                return code;
+            }
+        };
+    }
+
+    /** NanoHTTPD keeps one value per header; a login sets several cookies, sent as "Set-Cookie#n" and folded here. */
+    private static final class MultiCookieResponse extends Response {
+        MultiCookieResponse(IStatus status, String mimeType, InputStream data, long totalBytes) {
+            super(status, mimeType, data, totalBytes);
+        }
+
+        @Override
+        protected void printHeader(PrintWriter writer, String key, String value) {
+            super.printHeader(writer, key.startsWith("Set-Cookie#") ? "Set-Cookie" : key, value);
+        }
+    }
+}

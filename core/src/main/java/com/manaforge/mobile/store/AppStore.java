@@ -1,0 +1,306 @@
+package com.manaforge.mobile.store;
+
+import com.manaforge.engine.api.EngineTypes.CardRef;
+import com.manaforge.engine.api.EngineTypes.DeckSpec;
+import com.manaforge.mobile.decks.DeckText;
+import com.manaforge.mobile.decks.StarterDecks;
+import com.manaforge.mobile.util.Io;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/** The player's own data on the phone: profile, decks, tables and settings. The match journal shares the file. */
+public final class AppStore {
+
+    public record Profile(String name, Long remoteUserId, String title, String avatarIcon, String avatarColor,
+            String defaultSleeve, String defaultPlaymat, String cardArtMode, String createdAt, String updatedAt) {}
+
+    public record Deck(long id, Long remoteId, String name, String format, String description, String commanderName,
+            String colorIdentity, String sleeveStyle, String playmatStyle, boolean isPublic, String origin, int version,
+            Integer baseVersion, String createdAt, String updatedAt) {}
+
+    public record DeckCard(long id, long deckId, String scryfallId, String cardName, int quantity, String zone,
+            String finish) {}
+
+    public record Table(long id, String code, String name, String format, int maxPlayers, int startingLife,
+            Integer clockSeconds, String status, String createdAt, String updatedAt) {}
+
+    /** holder is "person", "bot" or null for an open seat. */
+    public record SeatRow(int seat, String holder, Long deckId, String botLevel, String ownerName) {}
+
+    private static final int SCHEMA = 1;
+    private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+    private final Db db;
+    private final SecureRandom random = new SecureRandom();
+
+    public AppStore(Db db) {
+        this.db = db;
+        try (InputStream in = AppStore.class.getResourceAsStream("/db/app-schema.sql")) {
+            db.script(Io.readText(in));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        if (db.one("SELECT version FROM schema_version", row -> row.getInt(1)).isEmpty()) {
+            db.update("INSERT INTO schema_version (version) VALUES (?)", SCHEMA);
+        }
+    }
+
+    public Db db() {
+        return db;
+    }
+
+    // Profile ------------------------------------------------------------------------------------------------------
+
+    public Profile profile() {
+        return db.one("SELECT * FROM profile WHERE id = 1", AppStore::profile).orElseGet(() -> {
+            String now = Instant.now().toString();
+            db.update("INSERT INTO profile (id, name, created_at, updated_at) VALUES (1, ?, ?, ?)", "Player", now, now);
+            return profile();
+        });
+    }
+
+    public void renameProfile(String name, Long remoteUserId) {
+        profile();
+        db.update("UPDATE profile SET name = ?, remote_user_id = COALESCE(?, remote_user_id), updated_at = ? WHERE id = 1",
+                name, remoteUserId, Instant.now().toString());
+    }
+
+    // Settings -----------------------------------------------------------------------------------------------------
+
+    public Optional<String> setting(String key) {
+        return db.one("SELECT value FROM settings WHERE key = ?", row -> row.getString(1), key);
+    }
+
+    public void setSetting(String key, String value) {
+        db.update("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, value);
+    }
+
+    // Decks --------------------------------------------------------------------------------------------------------
+
+    public List<Deck> decks() {
+        return db.query("SELECT * FROM decks WHERE deleted = 0 ORDER BY updated_at DESC", AppStore::deck);
+    }
+
+    public Optional<Deck> deck(long id) {
+        return db.one("SELECT * FROM decks WHERE id = ? AND deleted = 0", AppStore::deck, id);
+    }
+
+    public Optional<Deck> deckByRemoteId(long remoteId) {
+        return db.one("SELECT * FROM decks WHERE remote_id = ?", AppStore::deck, remoteId);
+    }
+
+    public List<DeckCard> deckCards(long deckId) {
+        return db.query("SELECT * FROM deck_cards WHERE deck_id = ? ORDER BY zone, card_name", AppStore::deckCard, deckId);
+    }
+
+    /** Creates a deck from decklist lines; each card is linked to the catalog's first printing of its name. */
+    public long createDeck(String name, String format, String origin, DeckText.Lines lines, Catalog catalog) {
+        long[] id = new long[1];
+        db.transaction(() -> {
+            String now = Instant.now().toString();
+            String commander = lines.commanders().isEmpty() ? null : lines.commanders().get(0).name();
+            id[0] = db.insert("INSERT INTO decks (name, format, commander_name, origin, created_at, updated_at) "
+                    + "VALUES (?, ?, ?, ?, ?, ?)", name, format, commander, origin, now, now);
+            replaceCards(id[0], lines, catalog);
+        });
+        return id[0];
+    }
+
+    /** Replaces a deck's cards. The caller holds the transaction. */
+    public void replaceCards(long deckId, DeckText.Lines lines, Catalog catalog) {
+        db.update("DELETE FROM deck_cards WHERE deck_id = ?", deckId);
+        addLines(deckId, lines.commanders(), "commander", catalog);
+        addLines(deckId, lines.mainboard(), "mainboard", catalog);
+        addLines(deckId, lines.sideboard(), "sideboard", catalog);
+    }
+
+    private void addLines(long deckId, List<CardRef> refs, String zone, Catalog catalog) {
+        for (CardRef ref : refs) {
+            String scryfallId = catalog == null ? null : catalog.byName(ref.name()).map(Catalog.Card::scryfallId).orElse(null);
+            db.insert("INSERT INTO deck_cards (deck_id, scryfall_id, card_name, quantity, zone) VALUES (?, ?, ?, ?, ?)",
+                    deckId, scryfallId, ref.name(), ref.quantity(), zone);
+        }
+    }
+
+    /** One card line of a deck as the server lists it. */
+    public record RemoteLine(String scryfallId, String name, int quantity, String zone) {}
+
+    /** A deck of the player's server account, as sync last saw it. */
+    public record RemoteDeck(long remoteId, String name, String format, String description, String commanderName,
+            String colorIdentity, String updatedAt, List<RemoteLine> lines) {}
+
+    /** The server's updated_at of each synced deck, by server id, and whether the phone changed that deck since. */
+    public record SyncedDeck(long localId, long remoteId, String remoteUpdatedAt, boolean changedHere) {}
+
+    public List<SyncedDeck> syncedDecks() {
+        return db.query("SELECT id, remote_id, remote_updated_at, version, base_version FROM decks "
+                + "WHERE remote_id IS NOT NULL AND deleted = 0", row -> new SyncedDeck(row.getLong(1), row.getLong(2),
+                row.getString(3), !row.isNull(5) && row.getInt(4) != row.getInt(5)));
+    }
+
+    /** Writes a server deck over its phone copy, or adds it. The copy then counts as unchanged since this sync. */
+    public long saveRemoteDeck(RemoteDeck remote) {
+        long[] id = new long[1];
+        db.transaction(() -> {
+            String now = Instant.now().toString();
+            Optional<Deck> existing = deckByRemoteId(remote.remoteId());
+            if (existing.isPresent()) {
+                id[0] = existing.get().id();
+                db.update("UPDATE decks SET name = ?, format = ?, description = ?, commander_name = ?, color_identity = ?, "
+                                + "remote_updated_at = ?, version = version + 1, base_version = version + 1, deleted = 0, "
+                                + "updated_at = ? WHERE id = ?",
+                        remote.name(), remote.format(), remote.description(), remote.commanderName(),
+                        remote.colorIdentity(), remote.updatedAt(), now, id[0]);
+            } else {
+                id[0] = db.insert("INSERT INTO decks (remote_id, name, format, description, commander_name, color_identity, "
+                                + "origin, version, base_version, remote_updated_at, created_at, updated_at) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, 'remote', 1, 1, ?, ?, ?)",
+                        remote.remoteId(), remote.name(), remote.format(), remote.description(), remote.commanderName(),
+                        remote.colorIdentity(), remote.updatedAt(), now, now);
+            }
+            db.update("DELETE FROM deck_cards WHERE deck_id = ?", id[0]);
+            for (RemoteLine line : remote.lines()) {
+                db.insert("INSERT INTO deck_cards (deck_id, scryfall_id, card_name, quantity, zone) VALUES (?, ?, ?, ?, ?)",
+                        id[0], line.scryfallId(), line.name(), line.quantity(), line.zone());
+            }
+        });
+        return id[0];
+    }
+
+    /** Keeps the phone's edited copy as a deck of its own, unlinked from the server, so neither side's edit is lost. */
+    public void detachAsConflict(long localId) {
+        db.update("UPDATE decks SET remote_id = NULL, origin = 'local', name = name || ' (conflito)', base_version = NULL "
+                + "WHERE id = ?", localId);
+    }
+
+    /** The server deleted this deck; the phone stops showing it. */
+    public void markDeleted(long localId) {
+        db.update("UPDATE decks SET deleted = 1, updated_at = ? WHERE id = ?", Instant.now().toString(), localId);
+    }
+
+    /** Ids of every card image the player's decks need, for the image download. */
+    public List<String> deckScryfallIds() {
+        return db.query("SELECT DISTINCT c.scryfall_id FROM deck_cards c JOIN decks d ON d.id = c.deck_id "
+                + "WHERE d.deleted = 0 AND c.scryfall_id IS NOT NULL", row -> row.getString(1));
+    }
+
+    /** Gives a phone that has no decks the starter decks, so it can play before it ever reaches the server. */
+    public void seedStarterDecks(Catalog catalog) {
+        if (db.one("SELECT COUNT(*) FROM decks", row -> row.getInt(1)).orElse(0) > 0) {
+            return;
+        }
+        for (StarterDecks.Starter starter : StarterDecks.OFFLINE) {
+            createDeck(starter.name(), starter.format(), "starter", StarterDecks.lines(starter.file()), catalog);
+        }
+    }
+
+    /** What the engine plays: the deck's lines by name. Forge picks the printing. */
+    public DeckSpec deckSpec(long deckId) {
+        Deck deck = deck(deckId).orElseThrow();
+        var mainboard = new ArrayList<CardRef>();
+        var commanders = new ArrayList<CardRef>();
+        for (DeckCard card : deckCards(deckId)) {
+            var ref = new CardRef(card.cardName(), "", "", card.quantity());
+            if ("commander".equals(card.zone())) {
+                commanders.add(ref);
+            } else if ("mainboard".equals(card.zone())) {
+                mainboard.add(ref);
+            }
+        }
+        return new DeckSpec(deck.name(), mainboard, commanders, null);
+    }
+
+    // Tables -------------------------------------------------------------------------------------------------------
+
+    public List<Table> openTables() {
+        return db.query("SELECT * FROM game_tables WHERE status <> 'closed' ORDER BY updated_at DESC", AppStore::table);
+    }
+
+    public Optional<Table> table(String code) {
+        return db.one("SELECT * FROM game_tables WHERE code = ?", AppStore::table, code);
+    }
+
+    public Table createTable(String name, String format, int maxPlayers, int startingLife, Integer clockSeconds,
+            String hostName) {
+        String code = newCode();
+        db.transaction(() -> {
+            String now = Instant.now().toString();
+            db.insert("INSERT INTO game_tables (code, name, format, max_players, starting_life, clock_seconds, "
+                    + "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    code, name, format, maxPlayers, startingLife, clockSeconds, now, now);
+            for (int seat = 0; seat < maxPlayers; seat++) {
+                db.update("INSERT INTO table_seats (table_code, seat, holder, owner_name) VALUES (?, ?, ?, ?)", code,
+                        seat, seat == 0 ? "person" : null, seat == 0 ? hostName : null);
+            }
+        });
+        return table(code).orElseThrow();
+    }
+
+    public void touchTable(String code, String status) {
+        db.update("UPDATE game_tables SET status = COALESCE(?, status), updated_at = ? WHERE code = ?", status,
+                Instant.now().toString(), code);
+    }
+
+    public List<SeatRow> seats(String code) {
+        return db.query("SELECT * FROM table_seats WHERE table_code = ? ORDER BY seat", row -> new SeatRow(
+                row.getInt("seat"), row.getString("holder"), (Long) longOrNull(row, "deck_id"),
+                row.getString("bot_level"), row.getString("owner_name")), code);
+    }
+
+    public void setSeat(String code, int seat, String holder, Long deckId, String botLevel, String ownerName) {
+        db.update("UPDATE table_seats SET holder = ?, deck_id = ?, bot_level = ?, owner_name = ? "
+                + "WHERE table_code = ? AND seat = ?", holder, deckId, botLevel, ownerName, code, seat);
+        touchTable(code, null);
+    }
+
+    private String newCode() {
+        while (true) {
+            var code = new StringBuilder("L");
+            for (int i = 0; i < 5; i++) {
+                code.append(CODE_ALPHABET.charAt(random.nextInt(CODE_ALPHABET.length())));
+            }
+            if (table(code.toString()).isEmpty()) {
+                return code.toString();
+            }
+        }
+    }
+
+    // Rows ---------------------------------------------------------------------------------------------------------
+
+    private static Profile profile(SqlDriver.Columns row) {
+        return new Profile(row.getString("name"), (Long) longOrNull(row, "remote_user_id"), row.getString("title"),
+                row.getString("avatar_icon"), row.getString("avatar_color"), row.getString("default_sleeve"),
+                row.getString("default_playmat"), row.getString("card_art_mode"), row.getString("created_at"),
+                row.getString("updated_at"));
+    }
+
+    private static Deck deck(SqlDriver.Columns row) {
+        return new Deck(row.getLong("id"), (Long) longOrNull(row, "remote_id"), row.getString("name"),
+                row.getString("format"), row.getString("description"), row.getString("commander_name"),
+                row.getString("color_identity"), row.getString("sleeve_style"), row.getString("playmat_style"),
+                row.getInt("is_public") != 0, row.getString("origin"), row.getInt("version"),
+                row.isNull("base_version") ? null : row.getInt("base_version"), row.getString("created_at"), row.getString("updated_at"));
+    }
+
+    private static DeckCard deckCard(SqlDriver.Columns row) {
+        return new DeckCard(row.getLong("id"), row.getLong("deck_id"), row.getString("scryfall_id"),
+                row.getString("card_name"), row.getInt("quantity"), row.getString("zone"), row.getString("finish"));
+    }
+
+    private static Table table(SqlDriver.Columns row) {
+        return new Table(row.getLong("id"), row.getString("code"), row.getString("name"), row.getString("format"),
+                row.getInt("max_players"), row.getInt("starting_life"), row.isNull("clock_seconds") ? null : row.getInt("clock_seconds"),
+                row.getString("status"), row.getString("created_at"), row.getString("updated_at"));
+    }
+
+    static Object longOrNull(SqlDriver.Columns row, String column) {
+        return row.isNull(column) ? null : row.getLong(column);
+    }
+}

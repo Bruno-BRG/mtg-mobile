@@ -1,0 +1,116 @@
+package com.manaforge.mobile.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.os.Build;
+
+import androidx.core.content.FileProvider;
+
+import com.manaforge.mobile.Platform;
+import com.manaforge.mobile.server.LocalServer;
+import com.manaforge.mobile.util.Io;
+
+import com.manaforge.mobile.store.SqlDriver;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Optional;
+
+/** The phone side of the app: files, the APK's assets, the network state and the system installer. */
+final class AndroidPlatform implements Platform {
+
+    private final Context context;
+    private final File forgeDir;
+
+    AndroidPlatform(Context context, File forgeDir) {
+        this.context = context.getApplicationContext();
+        this.forgeDir = forgeDir;
+    }
+
+    @Override
+    public File dataDir() {
+        return context.getFilesDir();
+    }
+
+    @Override
+    public File forgeDir() {
+        return forgeDir;
+    }
+
+    /** The catalog shipped in the APK, copied out once so SQLite can open it. */
+    @Override
+    public File bundledCatalog() {
+        File target = new File(context.getCacheDir(), "catalog-bundled.sqlite");
+        try (InputStream in = context.getAssets().open("catalog.sqlite"); OutputStream out = new FileOutputStream(target)) {
+            Io.copy(in, out);
+        } catch (IOException e) {
+            throw new IllegalStateException("The APK has no card catalog.", e);
+        }
+        return target;
+    }
+
+    @Override
+    public LocalServer.WebRoot webRoot() {
+        return path -> {
+            try {
+                return Optional.of(context.getAssets().open("web/" + path));
+            } catch (FileNotFoundException e) {
+                return Optional.empty();
+            }
+        };
+    }
+
+    @Override
+    public String appVersionName() {
+        return packageInfo().versionName;
+    }
+
+    @Override
+    public int appVersionCode() {
+        return (int) (Build.VERSION.SDK_INT >= 28 ? packageInfo().getLongVersionCode() : packageInfo().versionCode);
+    }
+
+    @Override
+    public String deviceName() {
+        return Build.MANUFACTURER + " " + Build.MODEL;
+    }
+
+    /** Opens the system installer on the verified file. Android asks the person to confirm; nothing installs silently. */
+    @Override
+    public void installUpdate(File apk) {
+        Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".updates", apk);
+        Intent install = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(install);
+    }
+
+    @Override
+    public boolean hasNetwork() {
+        ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+        NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
+        return capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    @Override
+    public SqlDriver openDatabase(File file) {
+        return new AndroidSqlDriver(file);
+    }
+
+    private PackageInfo packageInfo() {
+        try {
+            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

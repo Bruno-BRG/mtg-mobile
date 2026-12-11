@@ -1,0 +1,126 @@
+package com.manaforge.mobile.server;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Online mode: the phone's server passes /api on to the ManaForge server, so the web view keeps one origin
+ * (127.0.0.1) and its cookies, CSRF header and event streams work as in a browser. Set-Cookie answers are rewritten
+ * for that origin: no Domain, no Secure (the phone's side is plain http on the loopback), Path kept.
+ */
+public final class RemoteProxy {
+
+    private static final Set<String> HOP_HEADERS = Set.of(
+            "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "host", "content-length",
+            "accept-encoding", "origin", "referer");
+
+    private final String baseUrl;
+    private volatile String sessionCookie;
+
+    public RemoteProxy(String baseUrl) {
+        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+    }
+
+    public String baseUrl() {
+        return baseUrl;
+    }
+
+    /** The cookie the web view last sent the server, for the app's own calls (sync, updates) as the same person. */
+    public String sessionCookie() {
+        return sessionCookie;
+    }
+
+    public void rememberCookie(String cookie) {
+        sessionCookie = cookie;
+    }
+
+    public Reply forward(Request request, String rawQuery) throws IOException {
+        String target = baseUrl + request.path() + (rawQuery == null || rawQuery.isEmpty() ? "" : "?" + rawQuery);
+        HttpURLConnection connection = (HttpURLConnection) new URL(target).openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(8_000);
+        boolean stream = request.path().endsWith("/stream");
+        connection.setReadTimeout(stream ? 0 : 60_000);
+        if ("PATCH".equals(request.method())) {
+            // HttpURLConnection has no PATCH; Spring honours the override header.
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+        } else {
+            connection.setRequestMethod(request.method());
+        }
+        String cookie = request.headers().get("cookie");
+        if (cookie != null && !cookie.isBlank()) {
+            sessionCookie = cookie;
+        }
+        for (Map.Entry<String, String> header : request.headers().entrySet()) {
+            if (!HOP_HEADERS.contains(header.getKey())) {
+                connection.setRequestProperty(header.getKey(), header.getValue());
+            }
+        }
+        // The server checks Origin on unsafe requests; present the request as its own.
+        connection.setRequestProperty("Origin", baseUrl);
+        if (request.body() != null && !request.body().isEmpty()) {
+            connection.setDoOutput(true);
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(request.body().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int status = connection.getResponseCode();
+        InputStream body = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+        String type = connection.getContentType() == null ? "application/octet-stream" : connection.getContentType();
+        Reply reply = Reply.stream(status, type, body == null ? new java.io.ByteArrayInputStream(new byte[0]) : body);
+        for (Map.Entry<String, List<String>> header : connection.getHeaderFields().entrySet()) {
+            if (header.getKey() == null) {
+                continue;
+            }
+            String name = header.getKey().toLowerCase(java.util.Locale.ROOT);
+            if (name.equals("set-cookie")) {
+                int index = 0;
+                for (String setCookie : header.getValue()) {
+                    // NanoHTTPD keeps one value per header name; numbered names are folded back in LocalServer.
+                    reply.header("Set-Cookie" + (index++ == 0 ? "" : "#" + index), localCookie(setCookie));
+                }
+            } else if (name.equals("cache-control") || name.equals("content-disposition") || name.equals("location")) {
+                reply.header(header.getKey(), String.join(", ", header.getValue()));
+            }
+        }
+        return reply;
+    }
+
+    static String localCookie(String cookie) {
+        StringBuilder out = new StringBuilder();
+        for (String part : cookie.split(";")) {
+            String trimmed = part.strip();
+            String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+            if (lower.startsWith("domain=") || lower.equals("secure") || lower.startsWith("samesite=none")) {
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append("; ");
+            }
+            out.append(trimmed);
+        }
+        return out.toString();
+    }
+
+    /** True when the server answers its health check within a few seconds. */
+    public boolean reachable() {
+        try {
+            HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + "/api/health").openConnection();
+            connection.setConnectTimeout(3_000);
+            connection.setReadTimeout(3_000);
+            int status = connection.getResponseCode();
+            connection.disconnect();
+            return status == 200;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+}
