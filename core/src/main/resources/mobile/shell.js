@@ -85,6 +85,7 @@
     let banner = null;
     let pollTimer = 0;
     let noticeTimer = 0;
+    let everyCard = false;
 
     const style = el('style', {}, css);
     const bar = el('div', { class: 'mfm-bar', 'aria-hidden': 'true' }, el('i'));
@@ -205,12 +206,12 @@
                 el('details', {}, el('summary', { class: 'mfm-muted' }, "Change server"),
                     el('input', { class: 'mfm-input', id: 'mfm-server', value: s.server_url, inputmode: 'url', autocomplete: 'off' }),
                     el('div', { class: 'mfm-row', style: 'margin-top:8px' }, el('button', { class: 'mfm-btn ghost', type: 'button', onclick: saveServer }, "Save")))),
+            offlineSection(s),
             el('div', { class: 'mfm-sec' },
                 el('h3', {}, "Sync"),
                 el('div', { class: 'mfm-row' },
                     el('span', { class: 'mfm-muted' }, `Last: ${when(s.sync.last_at)}${s.sync.last_summary ? ' · ' + s.sync.last_summary : ''}`),
                     el('button', { class: 'mfm-btn ghost', type: 'button', disabled: s.sync.running || !s.server_reachable, onclick: syncNow }, s.sync.running ? "Syncing…" : "Sync now")),
-                el('div', { class: 'mfm-muted' }, `On this device: ${s.decks} of your decks · ${s.community_decks} community decks for the bots`),
                 s.sync.last_error ? el('div', { class: 'mfm-muted', style: 'color:#e58a7a' }, s.sync.last_error) : null),
             el('div', { class: 'mfm-sec' },
                 el('h3', {}, "Card images"),
@@ -238,6 +239,42 @@
         panel.replaceChildren(body);
     }
 
+    // Everything the device needs to play with no connection, and one button that gets it: a sync (the account's decks
+    // and the community decks the bots play), then the images of those decks and the tokens, then, when chosen, every
+    // other card.
+    function offlineSection(s) {
+        const o = s.offline;
+        const imgs = s.images.progress;
+        const mine = imgs.scope === 'offline' || imgs.scope === 'offline-all';
+        const running = o.preparing || imgs.state === 'running';
+        const paused = mine && imgs.state === 'paused';
+        const percent = imgs.total ? Math.round((100 * imgs.done) / imgs.total) : 0;
+        const missing = everyCard ? o.missing_every_card : o.missing;
+        let state;
+        if (s.decks === 0) state = "No decks on this device yet.";
+        else if (missing === 0) state = everyCard ? "Ready: every card has its image." : "Ready: every deck and token has its images.";
+        else state = `${missing} images missing for ${everyCard ? "every card" : "the decks and tokens"} (about ${mb(missing * s.images.average_bytes)}).`;
+        return el('div', { class: 'mfm-sec' },
+            el('h3', {}, "Offline play"),
+            el('div', { class: 'mfm-muted' }, `On this device: ${s.decks} of your decks · ${s.community_decks} community decks for the bots · ${s.catalog_printings} cards to search`),
+            el('div', { class: 'mfm-muted' }, state),
+            o.signed_in ? null : el('div', { class: 'mfm-muted' }, "Sign in once while online to bring your decks and the community decks to this device."),
+            o.preparing
+                ? el('div', { class: 'mfm-muted' }, "Syncing your decks and the community decks…")
+                : (mine && imgs.state !== 'idle' && imgs.total > 0)
+                    ? el('div', {}, el('div', { class: 'mfm-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent) }, el('i', { style: `width:${percent}%` })),
+                        el('div', { class: 'mfm-muted' }, `${imgs.done} of ${imgs.total} images (${percent}%) · ${mb(imgs.bytes)} downloaded${imgs.failed ? ` · ${imgs.failed} failed` : ""}`))
+                    : null,
+            el('div', { class: 'mfm-row', style: 'margin-top:8px' },
+                el('span', { class: 'mfm-seg', role: 'group', 'aria-label': "What to download" },
+                    el('button', { type: 'button', disabled: running, 'aria-pressed': String(!everyCard), onclick: () => { everyCard = false; fillPanel(); } }, "Decks and tokens"),
+                    el('button', { type: 'button', disabled: running, 'aria-pressed': String(everyCard), onclick: () => { everyCard = true; fillPanel(); } }, `Every card (~${mb(o.missing_every_card * s.images.average_bytes)})`)),
+                running && !o.preparing
+                    ? el('button', { class: 'mfm-btn ghost', type: 'button', onclick: pauseImages }, "Pause")
+                    : el('button', { class: 'mfm-btn', type: 'button', disabled: running || !s.server_reachable, onclick: prepareOffline }, running ? "Getting ready…" : paused ? "Resume" : "Get ready to play offline")),
+            s.server_reachable ? null : el('div', { class: 'mfm-muted' }, "Needs a connection."));
+    }
+
     async function act(work) {
         try {
             await work();
@@ -256,6 +293,7 @@
     const syncNow = () => act(() => api('POST', 'sync'));
     const downloadImages = (scope) => act(() => api('POST', 'images/download', { scope }));
     const pauseImages = () => act(() => api('POST', 'images/pause'));
+    const prepareOffline = () => act(() => api('POST', 'offline/prepare', { every_card: everyCard }));
     const checkUpdate = () => act(() => api('POST', 'update/check'));
     const applyUpdate = () => act(() => api('POST', 'update/apply'));
 

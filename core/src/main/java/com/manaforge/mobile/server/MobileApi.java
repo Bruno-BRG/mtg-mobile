@@ -52,6 +52,11 @@ public final class MobileApi {
                 app.images().start(scope, () -> ids(scope));
                 yield Reply.ok(status());
             }
+            case "POST offline/prepare" -> {
+                boolean everyCard = request.json().has("every_card") && request.json().get("every_card").getAsBoolean();
+                app.prepareOffline(everyCard ? "offline-all" : "offline", () -> ids(everyCard ? "offline-all" : "offline"));
+                yield Reply.ok(status());
+            }
             case "POST images/pause" -> {
                 app.images().pause();
                 yield Reply.ok(status());
@@ -75,9 +80,21 @@ public final class MobileApi {
         }
     }
 
-    /** decks: the cards of the phone's decks. tokens: every printed token. all: one printing of every card, and tokens. */
+    /**
+     * decks: the cards of the phone's decks, the community's included. tokens: every printed token. all: every
+     * printing, and tokens. offline: decks, then tokens; offline-all: those first, then every other printing, so
+     * what the table needs is on the phone before the long tail.
+     */
     private Collection<String> ids(String scope) {
         return switch (scope) {
+            case "offline", "offline-all" -> {
+                var ids = new java.util.LinkedHashSet<String>(app.store().deckScryfallIds());
+                ids.addAll(app.catalog().tokenIds());
+                if (scope.equals("offline-all")) {
+                    app.catalog().all().forEach(card -> ids.add(card.scryfallId()));
+                }
+                yield ids;
+            }
             case "all" -> {
                 var all = new java.util.ArrayList<String>();
                 app.catalog().all().forEach(card -> all.add(card.scryfallId()));
@@ -125,6 +142,13 @@ public final class MobileApi {
         images.put("average_bytes", averageImageBytes());
         images.put("progress", app.images().progress());
         out.put("images", images);
+
+        var offline = new LinkedHashMap<String, Object>();
+        offline.put("preparing", app.preparing());
+        offline.put("missing", app.images().missing(ids("offline")).size());
+        offline.put("missing_every_card", app.missingAllEstimate());
+        offline.put("signed_in", app.store().profile().remoteUserId() != null);
+        out.put("offline", offline);
 
         SyncService.Result last = app.sync().last();
         var sync = new LinkedHashMap<String, Object>();

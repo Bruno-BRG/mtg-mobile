@@ -107,6 +107,7 @@ No app:
 - [x] O modo segue a conexão sozinho: o callback de rede do Android, uma checagem a cada 15 s e qualquer pedido ao servidor que não conecta passam para offline na hora; a volta passa para online. Mesa criada no aparelho continua no aparelho nos dois modos.
 - [x] Sincroniza ao abrir, ao voltar a conexão, ao entrar ou sair da conta (cookie mudou) e a cada 10 min, para os decks já estarem no aparelho quando a rede cair
 - [x] Decks da comunidade (`GET /api/decks?scope=public`) copiados para o aparelho: lista "comunidade" offline e decks dos bots offline (comunidade ou starter do formato)
+- [x] Painel "Offline play": o que já está no aparelho e um botão que sincroniza e baixa as imagens dos decks (seus e da comunidade) e dos tokens, ou de todas as cartas
 - [x] `SyncService`: ao ganhar conexão, roda em ordem: manifest, decks (sobe e desce), partidas offline, catálogo, regras
 - [x] Decks: última gravação vence por `version`; um conflito real (os dois mudaram) gera cópia "(conflito)" em vez de perder dado
 - [x] Tela "Sincronização": última sincronização, o que mudou, botão Sincronizar agora

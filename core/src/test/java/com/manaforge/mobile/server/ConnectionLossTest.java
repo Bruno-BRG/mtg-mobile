@@ -74,7 +74,12 @@ class ConnectionLossTest {
             assertTrue(mine.contains("Mono Red Burn"), "the starters are there too: " + mine);
             assertFalse(mine.contains("Alice's Elves"), "another player's deck is not listed as the player's own");
             assertFalse(app.online().isPresent());
-            assertEquals("offline", call(base, "/api/mobile/status", 200).getAsJsonObject().get("mode").getAsString());
+            JsonObject status = call(base, "/api/mobile/status", 200).getAsJsonObject();
+            assertEquals("offline", status.get("mode").getAsString());
+            JsonObject offline = status.getAsJsonObject("offline");
+            assertTrue(offline.get("signed_in").getAsBoolean(), "sync linked the account");
+            assertTrue(offline.get("missing").getAsInt() > 0, "the decks' and tokens' images are not on the phone yet");
+            assertEquals(1, status.get("community_decks").getAsInt());
 
             JsonArray community = call(base, "/api/decks?scope=public", 200).getAsJsonObject().getAsJsonArray("decks");
             assertEquals(1, community.size(), "the player's own public deck stays theirs, not a community copy");

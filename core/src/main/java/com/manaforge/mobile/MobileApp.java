@@ -82,6 +82,7 @@ public final class MobileApp implements AutoCloseable {
         return thread;
     });
     private final AtomicBoolean checkQueued = new AtomicBoolean();
+    private volatile boolean preparing;
     private volatile String syncedCookie;
     private volatile Instant syncedAt = Instant.EPOCH;
 
@@ -292,6 +293,38 @@ public final class MobileApp implements AutoCloseable {
 
     public boolean serverReachable() {
         return reachable;
+    }
+
+    // Offline play -------------------------------------------------------------------------------------------------
+
+    /**
+     * Gets the phone ready to play with no connection, in one go: a sync first when the server is there (the
+     * account's decks and the community decks the bots play), then the images those decks and the tokens need, and
+     * with scope offline-all every other card after them. Runs on the sync thread; answers at once.
+     */
+    public synchronized void prepareOffline(String scope, java.util.function.Supplier<java.util.Collection<String>> ids) {
+        if (preparing) {
+            return;
+        }
+        preparing = true;
+        syncer.execute(() -> {
+            try {
+                if (reachable) {
+                    syncedCookie = proxy.sessionCookie();
+                    syncedAt = Instant.now();
+                    sync.run();
+                }
+                countMissingImages();
+                images.start(scope, ids);
+            } finally {
+                preparing = false;
+            }
+        });
+    }
+
+    /** True while prepareOffline syncs, before its downloads start. */
+    public boolean preparing() {
+        return preparing;
     }
 
     // Updates ------------------------------------------------------------------------------------------------------
