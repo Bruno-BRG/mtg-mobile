@@ -33,6 +33,9 @@ public interface Platform {
     /** True when the device has a network (it may still not reach the server). */
     boolean hasNetwork();
 
+    /** Calls back whenever the device's network comes, goes or changes. The desktop runner has no such signal. */
+    default void watchNetwork(Runnable changed) {}
+
     /** Opens a SQLite file. Android overrides this with the system SQLite. */
     default SqlDriver openDatabase(File file) {
         return new JdbcDriver(file);

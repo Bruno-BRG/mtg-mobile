@@ -23,7 +23,7 @@ public final class AppStore {
 
     public record Deck(long id, Long remoteId, String name, String format, String description, String commanderName,
             String colorIdentity, String sleeveStyle, String playmatStyle, boolean isPublic, String origin, int version,
-            Integer baseVersion, String createdAt, String updatedAt) {}
+            Integer baseVersion, String createdAt, String updatedAt, String ownerName) {}
 
     public record DeckCard(long id, long deckId, String scryfallId, String cardName, int quantity, String zone,
             String finish) {}
@@ -34,7 +34,7 @@ public final class AppStore {
     /** holder is "person", "bot" or null for an open seat. */
     public record SeatRow(int seat, String holder, Long deckId, String botLevel, String ownerName) {}
 
-    private static final int SCHEMA = 1;
+    private static final int SCHEMA = 2;
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     private final Db db;
@@ -48,7 +48,18 @@ public final class AppStore {
             throw new UncheckedIOException(e);
         }
         if (db.one("SELECT version FROM schema_version", row -> row.getInt(1)).isEmpty()) {
-            db.update("INSERT INTO schema_version (version) VALUES (?)", SCHEMA);
+            db.update("INSERT INTO schema_version (version) VALUES (?)", 1);
+        }
+        migrate();
+    }
+
+    /** Brings a file written by an older app up to SCHEMA, one step at a time. */
+    private void migrate() {
+        int version = db.one("SELECT version FROM schema_version", row -> row.getInt(1)).orElse(1);
+        if (version < 2) {
+            // Community decks: other players' public decks, kept so the bots have decks to play offline.
+            db.update("ALTER TABLE decks ADD COLUMN owner_name TEXT");
+            db.update("UPDATE schema_version SET version = 2");
         }
     }
 
@@ -84,8 +95,15 @@ public final class AppStore {
 
     // Decks --------------------------------------------------------------------------------------------------------
 
+    /** The player's own decks: made on the phone, the starters, and the decks of their account. */
     public List<Deck> decks() {
-        return db.query("SELECT * FROM decks WHERE deleted = 0 ORDER BY updated_at DESC", AppStore::deck);
+        return db.query("SELECT * FROM decks WHERE deleted = 0 AND origin <> 'community' ORDER BY updated_at DESC",
+                AppStore::deck);
+    }
+
+    /** Other players' public decks, copied from the server for the bots and the community list. */
+    public List<Deck> communityDecks() {
+        return db.query("SELECT * FROM decks WHERE deleted = 0 AND origin = 'community' ORDER BY name", AppStore::deck);
     }
 
     public Optional<Deck> deck(long id) {
@@ -141,8 +159,47 @@ public final class AppStore {
 
     public List<SyncedDeck> syncedDecks() {
         return db.query("SELECT id, remote_id, remote_updated_at, version, base_version FROM decks "
-                + "WHERE remote_id IS NOT NULL AND deleted = 0", row -> new SyncedDeck(row.getLong(1), row.getLong(2),
-                row.getString(3), !row.isNull(5) && row.getInt(4) != row.getInt(5)));
+                + "WHERE remote_id IS NOT NULL AND deleted = 0 AND origin = 'remote'", row -> new SyncedDeck(row.getLong(1),
+                row.getLong(2), row.getString(3), !row.isNull(5) && row.getInt(4) != row.getInt(5)));
+    }
+
+    /** The community decks on the phone: server id to the server's updated_at at the last sync. */
+    public List<SyncedDeck> syncedCommunityDecks() {
+        return db.query("SELECT id, remote_id, remote_updated_at FROM decks WHERE origin = 'community' AND deleted = 0",
+                row -> new SyncedDeck(row.getLong(1), row.getLong(2), row.getString(3), false));
+    }
+
+    /**
+     * Writes another player's public deck over its phone copy, or adds it. A deck of the player's own account is
+     * already on the phone as theirs and stays so.
+     */
+    public void saveCommunityDeck(RemoteDeck remote, String ownerName) {
+        Optional<Deck> existing = deckByRemoteId(remote.remoteId());
+        if (existing.isPresent() && !"community".equals(existing.get().origin())) {
+            return;
+        }
+        db.transaction(() -> {
+            String now = Instant.now().toString();
+            long id;
+            if (existing.isPresent()) {
+                id = existing.get().id();
+                db.update("UPDATE decks SET name = ?, format = ?, description = ?, commander_name = ?, color_identity = ?, "
+                                + "owner_name = ?, remote_updated_at = ?, deleted = 0, updated_at = ? WHERE id = ?",
+                        remote.name(), remote.format(), remote.description(), remote.commanderName(),
+                        remote.colorIdentity(), ownerName, remote.updatedAt(), now, id);
+            } else {
+                id = db.insert("INSERT INTO decks (remote_id, name, format, description, commander_name, color_identity, "
+                                + "owner_name, is_public, origin, remote_updated_at, created_at, updated_at) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'community', ?, ?, ?)",
+                        remote.remoteId(), remote.name(), remote.format(), remote.description(), remote.commanderName(),
+                        remote.colorIdentity(), ownerName, remote.updatedAt(), now, now);
+            }
+            db.update("DELETE FROM deck_cards WHERE deck_id = ?", id);
+            for (RemoteLine line : remote.lines()) {
+                db.insert("INSERT INTO deck_cards (deck_id, scryfall_id, card_name, quantity, zone) VALUES (?, ?, ?, ?, ?)",
+                        id, line.scryfallId(), line.name(), line.quantity(), line.zone());
+            }
+        });
     }
 
     /** Writes a server deck over its phone copy, or adds it. The copy then counts as unchanged since this sync. */
@@ -154,7 +211,7 @@ public final class AppStore {
             if (existing.isPresent()) {
                 id[0] = existing.get().id();
                 db.update("UPDATE decks SET name = ?, format = ?, description = ?, commander_name = ?, color_identity = ?, "
-                                + "remote_updated_at = ?, version = version + 1, base_version = version + 1, deleted = 0, "
+                                + "remote_updated_at = ?, version = version + 1, base_version = version + 1, deleted = 0, origin = 'remote', "
                                 + "updated_at = ? WHERE id = ?",
                         remote.name(), remote.format(), remote.description(), remote.commanderName(),
                         remote.colorIdentity(), remote.updatedAt(), now, id[0]);
@@ -286,7 +343,8 @@ public final class AppStore {
                 row.getString("format"), row.getString("description"), row.getString("commander_name"),
                 row.getString("color_identity"), row.getString("sleeve_style"), row.getString("playmat_style"),
                 row.getInt("is_public") != 0, row.getString("origin"), row.getInt("version"),
-                row.isNull("base_version") ? null : row.getInt("base_version"), row.getString("created_at"), row.getString("updated_at"));
+                row.isNull("base_version") ? null : row.getInt("base_version"), row.getString("created_at"), row.getString("updated_at"),
+                row.getString("owner_name"));
     }
 
     private static DeckCard deckCard(SqlDriver.Columns row) {

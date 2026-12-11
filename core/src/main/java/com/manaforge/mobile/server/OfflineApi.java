@@ -44,6 +44,8 @@ public final class OfflineApi {
 
     /** The phone's one person. The web UI compares ids; the server's own id is used once the phone has synced. */
     static final long LOCAL_USER_ID = 1;
+    /** Community decks belong to other players; the web UI only needs an id that is not the player's. */
+    static final long COMMUNITY_USER_ID = 0;
     private static final Duration STREAM_POLL = Duration.ofSeconds(15);
     private static final List<String> FORMATS = List.of("casual", "commander", "standard", "modern", "pauper", "pioneer");
     private static final Map<String, String> BOT_NAMES = Map.of(
@@ -95,7 +97,8 @@ public final class OfflineApi {
                 .orElseThrow(() -> ApiException.notFound("Unknown card.")))));
 
         get("/api/decks", (r, m) -> Reply.ok(Map.of("decks", "public".equals(r.param("scope", ""))
-                ? List.of() : store.decks().stream().map(this::deckSummary).toList())));
+                ? store.communityDecks().stream().map(this::deckSummary).toList()
+                : store.decks().stream().map(this::deckSummary).toList())));
         get("/api/decks/(\\d+)", (r, m) -> Reply.ok(deckDetail(deck(m.group(1)))));
 
         get("/api/tables", (r, m) -> Reply.ok(Map.of("tables",
@@ -236,10 +239,21 @@ public final class OfflineApi {
         return store.deck(Long.parseLong(id)).orElseThrow(() -> ApiException.notFound("Deck not found."));
     }
 
+    private static boolean community(Deck deck) {
+        return "community".equals(deck.origin());
+    }
+
+    private String ownerName(Deck deck) {
+        if (community(deck)) {
+            return deck.ownerName() == null ? "ManaForge" : deck.ownerName();
+        }
+        return "starter".equals(deck.origin()) ? "ManaForge" : store.profile().name();
+    }
+
     private Map<String, Object> deckJson(Deck deck) {
         var out = new LinkedHashMap<String, Object>();
         out.put("id", deck.id());
-        out.put("user_id", LOCAL_USER_ID);
+        out.put("user_id", community(deck) ? COMMUNITY_USER_ID : LOCAL_USER_ID);
         out.put("name", deck.name());
         out.put("format", deck.format());
         out.put("description", deck.description());
@@ -257,7 +271,7 @@ public final class OfflineApi {
         List<DeckCard> cards = store.deckCards(deck.id());
         var out = new LinkedHashMap<String, Object>();
         out.put("deck", deckJson(deck));
-        out.put("owner_name", store.profile().name());
+        out.put("owner_name", ownerName(deck));
         out.put("total_cards", cards.stream().filter(card -> !"sideboard".equals(card.zone()))
                 .mapToInt(DeckCard::quantity).sum());
         out.put("power", power());
@@ -288,7 +302,7 @@ public final class OfflineApi {
         out.put("deck", deckJson(deck));
         out.put("cards", lines);
         out.put("power", power());
-        out.put("owner_name", store.profile().name());
+        out.put("owner_name", ownerName(deck));
         out.put("can_edit", false);
         out.put("legality", legality(deck));
         out.put("value", null);
@@ -341,6 +355,11 @@ public final class OfflineApi {
     }
 
     // Tables -------------------------------------------------------------------------------------------------------
+
+    /** True for a table made on the phone and not closed: its requests are answered here in both modes. */
+    public boolean hasTable(String code) {
+        return store.table(code).filter(table -> !"closed".equals(table.status())).isPresent();
+    }
 
     private Table table(String code) {
         return store.table(code).filter(table -> !"closed".equals(table.status()))
@@ -485,12 +504,25 @@ public final class OfflineApi {
         }
         Long deckId = seat.deckId();
         if (deckId == null) {
-            List<Deck> fitting = store.decks().stream().filter(deck -> formatFits(table, deck)).toList();
-            deckId = fitting.isEmpty() ? null : fitting.get(ThreadLocalRandom.current().nextInt(fitting.size())).id();
+            deckId = botDeck(table);
         }
         store.setSeat(table.code(), seatNumber, "bot", deckId, lower, BOT_NAMES.get(lower));
         events.changed(table.code());
         return Reply.ok(Map.of("table", tableJson(table, false), "seats", seatsJson(table)));
+    }
+
+    /**
+     * A bot plays what the server's bots play: a community deck or a starter of the table's format, at random. Only
+     * when the phone has none of those does it borrow one of the player's own decks.
+     */
+    private Long botDeck(Table table) {
+        List<Deck> fitting = new ArrayList<>(store.communityDecks());
+        store.decks().stream().filter(deck -> "starter".equals(deck.origin())).forEach(fitting::add);
+        fitting.removeIf(deck -> !formatFits(table, deck));
+        if (fitting.isEmpty()) {
+            fitting.addAll(store.decks().stream().filter(deck -> formatFits(table, deck)).toList());
+        }
+        return fitting.isEmpty() ? null : fitting.get(ThreadLocalRandom.current().nextInt(fitting.size())).id();
     }
 
     private Reply emptySeat(Table table, int seatNumber) {

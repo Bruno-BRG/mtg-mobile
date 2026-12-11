@@ -9,6 +9,8 @@
     const POLL_MS = 4000;
     const FAST_POLL_MS = 700;
     const DISMISS_KEY = 'mf-mobile-dismissed';
+    const MODE_KEY = 'mf-mobile-mode';
+    const NOTICE_KEY = 'mf-mobile-mode-notice';
 
     const css = `
     .mfm-chip{position:fixed;z-index:2147483000;left:calc(env(safe-area-inset-left,0px) + 8px);bottom:calc(env(safe-area-inset-bottom,0px) + 8px);
@@ -82,6 +84,7 @@
     let panel = null;
     let banner = null;
     let pollTimer = 0;
+    let noticeTimer = 0;
 
     const style = el('style', {}, css);
     const bar = el('div', { class: 'mfm-bar', 'aria-hidden': 'true' }, el('i'));
@@ -106,9 +109,24 @@
         } catch {
             status = null;
         }
+        if (status && followMode(status)) return;
         render();
         const busy = status && (status.images.progress.state === 'running' || status.sync.running);
         pollTimer = setTimeout(refresh, busy ? FAST_POLL_MS : POLL_MS);
+    }
+
+    // The page holds what the last mode answered (the server's decks, or the phone's). When the mode flips, it is
+    // loaded again from whoever answers now. A table made on the phone is answered here in both modes, so it stays.
+    function followMode(next) {
+        const before = sessionStorage.getItem(MODE_KEY);
+        sessionStorage.setItem(MODE_KEY, next.mode);
+        if (!before || before === next.mode) return false;
+        const table = location.pathname.match(/^\/tables\/([^/]+)/);
+        if (table && next.local_tables.includes(table[1])) return false;
+        sessionStorage.setItem(NOTICE_KEY, next.mode);
+        if (table) location.assign('/');
+        else location.reload();
+        return true;
     }
 
     function render() {
@@ -129,7 +147,16 @@
         const update = status.update;
         const seen = dismissed();
         let next = null;
-        if (update && update.available && !seen['update-' + update.version]) {
+        const notice = sessionStorage.getItem(NOTICE_KEY);
+        if (notice) {
+            const clear = () => { clearTimeout(noticeTimer); noticeTimer = 0; sessionStorage.removeItem(NOTICE_KEY); renderBanner(); };
+            next = el('div', { class: 'mfm-banner', role: 'status' },
+                el('span', {}, notice === 'offline'
+                    ? "No connection: playing offline. Your decks, the card search and the bots work on this device."
+                    : "Back online: tables, decks and cards come from the server again."),
+                el('span', { class: 'mfm-row' }, el('button', { class: 'mfm-btn', type: 'button', onclick: clear }, "OK")));
+            if (!noticeTimer) noticeTimer = setTimeout(clear, 8000);
+        } else if (update && update.available && !seen['update-' + update.version]) {
             next = el('div', { class: 'mfm-banner', role: 'status' },
                 el('span', {}, `${status.player}'s device: version `, el("b", {}, update.version), " is available. Update now?"),
                 el('span', { class: 'mfm-row' },
@@ -183,6 +210,7 @@
                 el('div', { class: 'mfm-row' },
                     el('span', { class: 'mfm-muted' }, `Last: ${when(s.sync.last_at)}${s.sync.last_summary ? ' · ' + s.sync.last_summary : ''}`),
                     el('button', { class: 'mfm-btn ghost', type: 'button', disabled: s.sync.running || !s.server_reachable, onclick: syncNow }, s.sync.running ? "Syncing…" : "Sync now")),
+                el('div', { class: 'mfm-muted' }, `On this device: ${s.decks} of your decks · ${s.community_decks} community decks for the bots`),
                 s.sync.last_error ? el('div', { class: 'mfm-muted', style: 'color:#e58a7a' }, s.sync.last_error) : null),
             el('div', { class: 'mfm-sec' },
                 el('h3', {}, "Card images"),
@@ -219,7 +247,11 @@
         refresh();
     }
 
-    const setMode = (mode) => act(async () => { await api('POST', 'mode', { mode }); location.reload(); });
+    const setMode = (mode) => act(async () => {
+        const next = await api('POST', 'mode', { mode });
+        sessionStorage.setItem(MODE_KEY, next.mode);
+        location.reload();
+    });
     const saveServer = () => act(() => api('POST', 'server', { url: document.getElementById('mfm-server').value.trim() }));
     const syncNow = () => act(() => api('POST', 'sync'));
     const downloadImages = (scope) => act(() => api('POST', 'images/download', { scope }));

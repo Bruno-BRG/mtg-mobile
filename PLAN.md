@@ -104,6 +104,9 @@ Endpoints novos no `mtg` (backend), todos sob `/api/mobile`, com o usuário aute
 No app:
 
 - [x] `ConnectivityWatcher`: detecta rede e servidor alcançável (`GET /api/health`)
+- [x] O modo segue a conexão sozinho: o callback de rede do Android, uma checagem a cada 15 s e qualquer pedido ao servidor que não conecta passam para offline na hora; a volta passa para online. Mesa criada no aparelho continua no aparelho nos dois modos.
+- [x] Sincroniza ao abrir, ao voltar a conexão, ao entrar ou sair da conta (cookie mudou) e a cada 10 min, para os decks já estarem no aparelho quando a rede cair
+- [x] Decks da comunidade (`GET /api/decks?scope=public`) copiados para o aparelho: lista "comunidade" offline e decks dos bots offline (comunidade ou starter do formato)
 - [x] `SyncService`: ao ganhar conexão, roda em ordem: manifest, decks (sobe e desce), partidas offline, catálogo, regras
 - [x] Decks: última gravação vence por `version`; um conflito real (os dois mudaram) gera cópia "(conflito)" em vez de perder dado
 - [x] Tela "Sincronização": última sincronização, o que mudou, botão Sincronizar agora

@@ -83,6 +83,7 @@ public final class SyncService {
             JsonObject account = user.getAsJsonObject();
             store.renameProfile(account.get("name").getAsString(), account.get("id").getAsLong());
             parts.add(decks());
+            parts.add(communityDecks());
         }
         // The catalog and the app's release are public: they are brought up to date signed in or not.
         try {
@@ -155,6 +156,40 @@ public final class SyncService {
             out.append(", ").append(conflicts).append(" in conflict (the device's copy was kept)");
         }
         return out.toString();
+    }
+
+    /**
+     * The server's public decks (GET /api/decks?scope=public): the community list, and the decks the bots play.
+     * Offline, a bot seat takes one of these that fits the table. Only decks changed since the last sync are read.
+     */
+    private String communityDecks() throws IOException {
+        JsonArray summaries = remote.getJson("/api/decks?scope=public").getAsJsonObject().getAsJsonArray("decks");
+        Map<Long, SyncedDeck> synced = new HashMap<>();
+        for (SyncedDeck deck : store.syncedCommunityDecks()) {
+            synced.put(deck.remoteId(), deck);
+        }
+        Set<Long> seen = new HashSet<>();
+        int changed = 0;
+        for (JsonElement element : summaries) {
+            JsonObject summary = element.getAsJsonObject();
+            JsonObject deck = summary.getAsJsonObject("deck");
+            long id = deck.get("id").getAsLong();
+            String updatedAt = deck.get("updated_at").getAsString();
+            seen.add(id);
+            SyncedDeck mine = synced.get(id);
+            if (mine != null && updatedAt.equals(mine.remoteUpdatedAt())) {
+                continue;
+            }
+            store.saveCommunityDeck(fetchDeck(id, updatedAt), text(summary, "owner_name"));
+            changed++;
+        }
+        for (SyncedDeck deck : synced.values()) {
+            if (!seen.contains(deck.remoteId())) {
+                store.markDeleted(deck.localId());
+            }
+        }
+        return summaries.size() + (summaries.size() == 1 ? " community deck" : " community decks")
+                + (changed > 0 ? " (" + changed + " downloaded)" : "");
     }
 
     private RemoteDeck fetchDeck(long id, String updatedAt) throws IOException {

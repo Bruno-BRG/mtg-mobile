@@ -7,6 +7,10 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -14,6 +18,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The HTTP server inside the app, on 127.0.0.1 only. The web view loads the ManaForge web UI from here, and the UI's
@@ -31,7 +37,12 @@ public final class LocalServer extends NanoHTTPD {
     public interface Mode {
         /** The proxy to the server when the phone plays online, else empty. */
         Optional<RemoteProxy> online();
+
+        /** A request to the server could not connect; the phone answers from now on. */
+        void lost();
     }
+
+    private static final Pattern TABLE_PATH = Pattern.compile("^/api/tables/([A-Z0-9]+)(/.*)?$");
 
     private static final Map<String, String> TYPES = Map.ofEntries(
             Map.entry("html", "text/html; charset=utf-8"), Map.entry("js", "text/javascript; charset=utf-8"),
@@ -102,10 +113,27 @@ public final class LocalServer extends NanoHTTPD {
         Optional<RemoteProxy> online = mode.online();
         // Card images are served from the phone's cache in both modes; online the cache fills from Scryfall.
         boolean image = path.startsWith("/api/cards/") && path.endsWith("/image");
-        if (online.isPresent() && !image) {
-            return online.get().forward(request, session.getQueryParameterString());
+        if (online.isPresent() && !image && !localTable(path)) {
+            try {
+                return online.get().forward(request, session.getQueryParameterString());
+            } catch (ConnectException | UnknownHostException | NoRouteToHostException e) {
+                // The connection went since the last check: answer from the phone instead of failing the page.
+                mode.lost();
+            } catch (SocketTimeoutException e) {
+                // A change may have reached the server before the answer timed out; only a read is safe to answer here.
+                if (!"GET".equals(request.method())) {
+                    throw e;
+                }
+                mode.lost();
+            }
         }
         return offline.handle(request).orElseThrow(ApiException::needsServer);
+    }
+
+    /** A table made on the phone is always played on the phone, online or not. */
+    private boolean localTable(String path) {
+        Matcher matcher = TABLE_PATH.matcher(path);
+        return matcher.matches() && offline.hasTable(matcher.group(1));
     }
 
     private static Request request(IHTTPSession session, String path) throws IOException {

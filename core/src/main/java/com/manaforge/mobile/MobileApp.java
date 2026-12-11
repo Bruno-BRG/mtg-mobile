@@ -26,24 +26,30 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Everything the phone runs, wired together: the stores, the engine (loading Forge in the background), the image
  * cache, sync, updates and the local HTTP server the web view talks to. One per process.
  *
- * Online or offline is decided when the app starts and when the player changes the setting, never in the middle of
- * a game: a connection that comes back triggers a sync, and the panel offers to go online.
+ * Online or offline follows the connection: the app checks the server when the device's network changes, every few
+ * seconds, and as soon as a request to the server cannot connect. A table made offline stays on the phone whatever
+ * the mode, so a connection that comes back in the middle of an offline game does not take that game away.
  */
 public final class MobileApp implements AutoCloseable {
 
     /** The port the web view's origin uses. Fixed, so the UI's local storage (table preferences) survives restarts. */
     public static final int PORT = 48620;
     public static final String DEFAULT_SERVER = "https://manaforge.brunorocha.dev.br";
-    private static final long WATCH_SECONDS = 30;
+    private static final long WATCH_SECONDS = 15;
+    /** How often the decks are brought in line with the account while the server is reachable. */
+    private static final Duration SYNC_EVERY = Duration.ofMinutes(10);
 
     private final Platform platform;
     private final String forgeRevision;
@@ -70,6 +76,14 @@ public final class MobileApp implements AutoCloseable {
     private volatile boolean reachable;
     private volatile int missingAll = -1;
     private volatile String updateMessage;
+    private final ExecutorService syncer = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "mobile-sync");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final AtomicBoolean checkQueued = new AtomicBoolean();
+    private volatile String syncedCookie;
+    private volatile Instant syncedAt = Instant.EPOCH;
 
     public MobileApp(Platform platform, String forgeRevision) throws IOException {
         this.platform = platform;
@@ -110,12 +124,48 @@ public final class MobileApp implements AutoCloseable {
         watcher.execute(this::countMissingImages);
         watcher.execute(this::refreshTokensWhenDue);
         if (reachable) {
-            watcher.execute(sync::run);
+            syncNow();
+        }
+        platform.watchNetwork(this::networkChanged);
+    }
+
+    /** The device's network came, went or changed: check the server now rather than at the next round. */
+    public void networkChanged() {
+        if (!platform.hasNetwork()) {
+            connectionLost();
+        }
+        checkSoon();
+    }
+
+    /** One check a second after a burst of network callbacks or failed requests, not one per callback. */
+    private void checkSoon() {
+        if (checkQueued.compareAndSet(false, true)) {
+            watcher.schedule(() -> {
+                checkQueued.set(false);
+                watch();
+            }, 1, TimeUnit.SECONDS);
         }
     }
 
+    /** A request to the server could not connect: play on the phone until the server answers again. */
+    public void connectionLost() {
+        reachable = false;
+        online = false;
+    }
+
     private LocalServer startServer(OfflineApi offline, MobileApi mobile) throws IOException {
-        LocalServer.Mode mode = this::online;
+        LocalServer.Mode mode = new LocalServer.Mode() {
+            @Override
+            public Optional<RemoteProxy> online() {
+                return MobileApp.this.online();
+            }
+
+            @Override
+            public void lost() {
+                connectionLost();
+                checkSoon();
+            }
+        };
         try {
             LocalServer started = new LocalServer(PORT, offline, mobile, platform.webRoot(), mode);
             started.startServer();
@@ -150,19 +200,34 @@ public final class MobileApp implements AutoCloseable {
         }
     }
 
-    /** Every half minute: is the server there? When it comes back, sync. Fetches token cards when they are due. */
+    /**
+     * Every few seconds and on every network change: is the server there? Online follows the answer. Sync runs when
+     * the server comes back, when the player signs in or out (the session cookie changes), and every ten minutes, so
+     * the decks are on the phone before the connection goes. Fetches token cards when they are due.
+     */
     private void watch() {
-        refreshTokensWhenDue();
         boolean was = reachable;
         reachable = platform.hasNetwork() && proxy.reachable();
-        proxy.sessionCookie();
-        if (reachable && !was) {
-            sync.run();
-        }
+        online = "auto".equals(preferredMode()) && reachable;
         String cookie = proxy.sessionCookie();
         if (cookie != null) {
             store.setSetting("session.cookie", cookie);
         }
+        if (reachable && (!was || !Objects.equals(cookie, syncedCookie)
+                || syncedAt.isBefore(Instant.now().minus(SYNC_EVERY)))) {
+            syncNow();
+        }
+        refreshTokensWhenDue();
+    }
+
+    /** Sync has its own thread, so a long deck download never holds up the connection checks. */
+    private void syncNow() {
+        syncedCookie = proxy.sessionCookie();
+        syncedAt = Instant.now();
+        syncer.execute(() -> {
+            sync.run();
+            countMissingImages();
+        });
     }
 
     private void countMissingImages() {
@@ -300,6 +365,7 @@ public final class MobileApp implements AutoCloseable {
     @Override
     public void close() {
         watcher.shutdownNow();
+        syncer.shutdownNow();
         server.stop();
         appDb.close();
         catalogDb.close();
