@@ -2,8 +2,18 @@ package com.manaforge.mobile.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.content.Intent;
+import android.net.Uri;
+import android.webkit.WebResourceRequest;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Base64;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -28,6 +38,9 @@ import com.manaforge.mobile.MobileApp;
  * and survives folding and unfolding without reloading the page.
  */
 public final class MainActivity extends Activity {
+
+    /** The secret kept while Google sign-in runs in the browser. */
+    private static final String VERIFIER = "verifier";
 
     private WebView web;
     private TextView splash;
@@ -74,6 +87,8 @@ public final class MainActivity extends Activity {
         try {
             MobileApp app = application.app().join();
             String path = requestedPath(getIntent());
+            // Each request is taken once: a sign-in code must not be sent again when the activity comes back.
+            setIntent(new Intent());
             if (web.getUrl() == null || path != null) {
                 web.loadUrl(app.url() + (path == null ? "" : path.substring(1)));
             }
@@ -83,9 +98,26 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** A page of the app to open, as the extra "path" (/tables/ABC123). Only paths on the app's own server. */
-    private static String requestedPath(Intent intent) {
-        String path = intent == null ? null : intent.getStringExtra("path");
+    /**
+     * A page of the app to open: the extra "path" (/tables/ABC123), only paths on the app's own server; or, for the
+     * manaforge://auth link the browser opens after Google sign-in, the server's finish step with the code and the
+     * secret kept when sign-in began.
+     */
+    private String requestedPath(Intent intent) {
+        if (intent == null) {
+            return null;
+        }
+        Uri data = intent.getData();
+        if (data != null && "manaforge".equals(data.getScheme()) && "auth".equals(data.getHost())) {
+            String code = data.getQueryParameter("code");
+            String verifier = signIns().getString(VERIFIER, null);
+            signIns().edit().remove(VERIFIER).apply();
+            if (code == null || verifier == null) {
+                return "/login?error=google_failed";
+            }
+            return "/api/auth/mobile/finish?code=" + Uri.encode(code) + "&verifier=" + Uri.encode(verifier);
+        }
+        String path = intent.getStringExtra("path");
         return path != null && path.startsWith("/") && !path.startsWith("//") ? path : null;
     }
 
@@ -93,8 +125,46 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (requestedPath(intent) != null && ((ManaForgeApplication) getApplication()).app().isDone()) {
+        boolean request = intent.getData() != null || intent.getStringExtra("path") != null;
+        if (request && ((ManaForgeApplication) getApplication()).app().isDone()) {
             waitForApp();
+        }
+    }
+
+    /**
+     * Google refuses sign-in inside a web view, so the app's "Continue with Google" opens the phone's browser on the
+     * server, with the SHA-256 of a secret kept here. The browser comes back with a one-time code that only that
+     * secret unlocks (see requestedPath).
+     */
+    private void startGoogleSignIn() {
+        var application = (ManaForgeApplication) getApplication();
+        if (!application.app().isDone()) {
+            return;
+        }
+        byte[] secret = new byte[32];
+        new SecureRandom().nextBytes(secret);
+        String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        signIns().edit().putString(VERIFIER, verifier).apply();
+        String server = application.app().join().serverUrl().replaceAll("/+$", "");
+        Uri start = Uri.parse(server + "/api/auth/mobile/google?challenge=" + Uri.encode(challengeOf(verifier)));
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, start).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException e) {
+            web.loadUrl(application.app().join().url() + "login?error=google_failed");
+        }
+    }
+
+    private SharedPreferences signIns() {
+        return getSharedPreferences("sign-in", MODE_PRIVATE);
+    }
+
+    /** PKCE's S256: the secret's SHA-256 in URL-safe base64 without padding. */
+    private static String challengeOf(String verifier) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -110,7 +180,19 @@ public final class MainActivity extends Activity {
         view.setBackgroundColor(Color.rgb(14, 14, 16));
         view.setOverScrollMode(View.OVER_SCROLL_NEVER);
         view.setWebChromeClient(new WebChromeClient());
-        view.setWebViewClient(new WebViewClient());
+        view.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                String path = url.getPath();
+                if ("127.0.0.1".equals(url.getHost()) && path != null
+                        && path.startsWith("/oauth2/authorization/google")) {
+                    startGoogleSignIn();
+                    return true;
+                }
+                return false;
+            }
+        });
         WebView.setWebContentsDebuggingEnabled(true);
         return view;
     }
