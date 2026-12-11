@@ -68,6 +68,37 @@ public final class Catalog implements PrintingIndex {
         return db.one("SELECT COUNT(*) FROM token_printings", row -> row.getInt(1)).orElse(0);
     }
 
+    /**
+     * Adds the server's printings the phone lacks, matched by Scryfall id, and reloads the printing lookup. Rows the
+     * phone already has stay as they are. Answers how many were added. Image addresses are left empty: the image cache
+     * then asks Scryfall by id.
+     */
+    public int addPrintings(List<Card> printings) {
+        int[] added = {0};
+        db.transaction(() -> {
+            for (Card card : printings) {
+                added[0] += db.update("INSERT OR IGNORE INTO cards (scryfall_id, name, mana_cost, cmc, type_line, "
+                                + "oracle_text, flavor_text, colors, color_identity, power, toughness, loyalty, rarity, "
+                                + "set_code, set_name, collector_number, artist, keywords) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        card.scryfallId(), card.name(), orEmpty(card.manaCost()), card.cmc(), orEmpty(card.typeLine()),
+                        orEmpty(card.oracleText()), card.flavorText(), orEmpty(card.colors()),
+                        orEmpty(card.colorIdentity()), card.power(), card.toughness(), card.loyalty(),
+                        card.rarity() == null || card.rarity().isBlank() ? "common" : card.rarity(),
+                        orEmpty(card.setCode()), orEmpty(card.setName()), orEmpty(card.collectorNumber()),
+                        orEmpty(card.artist()), orEmpty(card.keywords()));
+            }
+        });
+        if (added[0] > 0) {
+            rebuildIndex();
+        }
+        return added[0];
+    }
+
+    private static String orEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
     /** Every printed token's Scryfall id, for the image downloader. */
     public List<String> tokenIds() {
         return db.query("SELECT scryfall_id FROM token_printings ORDER BY set_code, collector_number",

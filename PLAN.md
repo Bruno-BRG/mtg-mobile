@@ -94,8 +94,9 @@ O motor do `mtg` usa APIs do Java 21 que o Android não tem: threads virtuais, `
 
 Endpoints novos no `mtg` (backend), todos sob `/api/mobile`, com o usuário autenticado:
 
-- [ ] `GET /api/mobile/manifest`: versões atuais de catálogo, regras do Forge, bundle web e APK, com hash e tamanho
-- [ ] `GET /api/mobile/catalog?since=<versão>`: catálogo compacto (JSON em gzip ou SQLite) por diferença
+- [x] `GET /api/mobile/manifest`: o APK mais novo (versão, endereço, SHA-256, versão mínima, notas), lido do último release do GitHub deste repositório, e onde o catálogo está
+- [ ] Manifest com versões das regras do Forge e do bundle web (hoje vêm junto com o APK)
+- [x] `GET /api/mobile/catalog?after=<id>`: as impressões novas do catálogo, em páginas, a partir do último id que o celular leu
 - [ ] `GET /api/mobile/decks?since=<cursor>` e `POST /api/mobile/decks/sync`: decks com `updated_at` e `version`
 - [ ] `POST /api/mobile/matches`: sobe o resumo e o log das partidas offline terminadas (só registro, sem ranking)
 - [ ] `GET /api/mobile/forge-res/<versão>.zip` e `GET /api/mobile/web/<versão>.zip` e `GET /api/mobile/apk/<versão>.apk`
@@ -115,7 +116,8 @@ No app:
 
 - [x] `UpdateChecker`: compara o manifest com as versões locais
 - [x] Banner "Aparelho de <nome>: há uma atualização para a versão 1.0.1. Atualizar?" com notas da versão
-- [ ] Conteúdo (catálogo, regras): baixa, confere SHA-256, troca de forma atômica; partidas em andamento ficam na versão em que começaram
+- [x] Catálogo: a cada sincronização online, as impressões novas do servidor entram no catálogo do celular (`CatalogUpdater`)
+- [ ] Regras do Forge: hoje só mudam com um APK novo
 - [ ] Interface (bundle web): baixa para `files/web/<versão>`, confere hash, passa a servir na próxima abertura; volta para a versão do APK se falhar
 - [ ] APK: baixa, confere hash e assinatura, chama o instalador do Android (`REQUEST_INSTALL_PACKAGES`)
 - [ ] Versão mínima: o manifest pode exigir atualização antes de jogar online
@@ -153,7 +155,7 @@ Celulares compridos (20:9, 21:9), tablets (4:3, 16:10) e dobráveis (quase quadr
 - [ ] Decks iniciais offline (os starters do `mtg`) para quem nunca conectou
 - [ ] Página "Sobre" com licença GPL e link do fonte, avisos do Forge e do Scryfall
 - [ ] Teste de aceitação num aparelho real: instalar o APK, baixar imagens, jogar offline, conectar, sincronizar, jogar online, atualizar
-- [ ] Publicar o APK (GitHub Releases) e o manifest no servidor
+- [x] Publicar o APK (GitHub Releases, `release.sh`) com o `manifest.json` que o servidor lê
 
 **Critério do MVP:** uma pessoa recebe o APK, instala, baixa as imagens, joga offline contra o bot, conecta, vê seus decks do servidor, entra numa mesa online e recebe uma atualização, sem ajuda.
 

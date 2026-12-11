@@ -125,6 +125,8 @@ class OfflineMatchTest {
 
     private MobileApp start() throws Exception {
         MobileApp app = new MobileApp(DesktopMain.platform(data.toFile(), FORGE, CATALOG, data.toFile()), "test");
+        // The phone's own server, whatever the network: the default server may well be reachable from here.
+        app.setPreferredMode("offline");
         assertTrue(app.engines().awaitLoaded(Duration.ofMinutes(3)), "Forge did not load");
         return app;
     }

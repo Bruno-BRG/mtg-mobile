@@ -32,13 +32,15 @@ public final class SyncService {
     private final AppStore store;
     private final RemoteClient remote;
     private final UpdateChecker updates;
+    private final CatalogUpdater catalog;
     private volatile boolean running;
     private volatile Result last;
 
-    public SyncService(AppStore store, RemoteClient remote, UpdateChecker updates) {
+    public SyncService(AppStore store, RemoteClient remote, UpdateChecker updates, CatalogUpdater catalog) {
         this.store = store;
         this.remote = remote;
         this.updates = updates;
+        this.catalog = catalog;
         this.last = store.setting("sync.last").map(json -> com.manaforge.mobile.server.Json.read(json, Result.class))
                 .orElse(null);
     }
@@ -81,6 +83,14 @@ public final class SyncService {
             JsonObject account = user.getAsJsonObject();
             store.renameProfile(account.get("name").getAsString(), account.get("id").getAsLong());
             parts.add(decks());
+        }
+        // The catalog and the app's release are public: they are brought up to date signed in or not.
+        try {
+            int added = catalog.update();
+            parts.add(added == 0 ? "catalog up to date"
+                    : added + (added == 1 ? " new card in the catalog" : " new cards in the catalog"));
+        } catch (IOException e) {
+            parts.add("catalog not updated (" + e.getMessage() + ")");
         }
         try {
             UpdateChecker.Check check = updates.check();
