@@ -1,8 +1,8 @@
 diff --git a/com/manaforge/engine/internal/ForgeMatchEngine.java b/com/manaforge/engine/internal/ForgeMatchEngine.java
-index 4e3be6e..69d191c 100644
+index 1d301e1..272dfad 100644
 --- a/com/manaforge/engine/internal/ForgeMatchEngine.java
 +++ b/com/manaforge/engine/internal/ForgeMatchEngine.java
-@@ -228,7 +228,7 @@ final class ForgeMatchEngine implements MatchEngine {
+@@ -282,7 +282,7 @@ final class ForgeMatchEngine implements MatchEngine {
      }
  
      private static void launch(MatchRuntime match) {
@@ -12,7 +12,7 @@ index 4e3be6e..69d191c 100644
  
      private static MatchView viewOf(MatchRuntime match, int seat) {
 diff --git a/com/manaforge/engine/internal/ForgeRuntime.java b/com/manaforge/engine/internal/ForgeRuntime.java
-index 3628f9d..11453e2 100644
+index 7bf24cc..44a612f 100644
 --- a/com/manaforge/engine/internal/ForgeRuntime.java
 +++ b/com/manaforge/engine/internal/ForgeRuntime.java
 @@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
@@ -33,7 +33,7 @@ index 3628f9d..11453e2 100644
          }
      }
  
-@@ -84,11 +84,11 @@ final class ForgeRuntime {
+@@ -86,11 +86,11 @@ final class ForgeRuntime {
                  });
              });
              loadNanos = System.nanoTime() - began;
@@ -61,10 +61,10 @@ index 641f10a..ba8332c 100644
  
      @Override public String getAssetsDir() { return assetsDir; }
 diff --git a/com/manaforge/engine/internal/HumanController.java b/com/manaforge/engine/internal/HumanController.java
-index 4642df5..89a682f 100644
+index 88ccc9a..7fa8411 100644
 --- a/com/manaforge/engine/internal/HumanController.java
 +++ b/com/manaforge/engine/internal/HumanController.java
-@@ -2234,7 +2234,7 @@ final class HumanController extends PlayerControllerAi {
+@@ -2257,7 +2257,7 @@ final class HumanController extends PlayerControllerAi {
          // prompt, which offers a cancel; the other parts are paid without asking, so the yes-or-no comes first here.
          var parts = cost.getCostParts();
          if (!parts.isEmpty() && parts.stream().allMatch(part -> part instanceof CostPayLife)
@@ -74,10 +74,10 @@ index 4642df5..89a682f 100644
          }
          return PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
 diff --git a/com/manaforge/engine/internal/MatchRuntime.java b/com/manaforge/engine/internal/MatchRuntime.java
-index acd492e..e8efab6 100644
+index a91d8b1..7aa3de6 100644
 --- a/com/manaforge/engine/internal/MatchRuntime.java
 +++ b/com/manaforge/engine/internal/MatchRuntime.java
-@@ -74,7 +74,7 @@ final class MatchRuntime {
+@@ -75,7 +75,7 @@ final class MatchRuntime {
      /** Completes a waiting prompt so a flag-fall already journaled is applied before the game goes on. */
      private static final int WAKE_TIMEOUT = -3;
  
@@ -86,7 +86,7 @@ index acd492e..e8efab6 100644
  
      /**
       * One answer the engine offers. payload is the Forge object behind it and never leaves the engine. shown is the card
-@@ -887,7 +887,7 @@ final class MatchRuntime {
+@@ -933,7 +933,7 @@ final class MatchRuntime {
          if (waiting != null) {
              waiting.completeExceptionally(new MatchAborted());
          }
@@ -94,8 +94,8 @@ index acd492e..e8efab6 100644
 +        LOG.log(EngineLog.ERROR, "Match " + matchId + " stopped", failure);
      }
  
-     /** Recorded under the monitor, before the stop is visible, so a reader that sees the stop finds it in the journal. */
-@@ -895,7 +895,7 @@ final class MatchRuntime {
+     /** One error view per seat, for a match that stopped before projecting a board. Called under the monitor. */
+@@ -952,7 +952,7 @@ final class MatchRuntime {
          try {
              journal.setStatus(matchId, ERROR);
          } catch (RuntimeException journalFailure) {

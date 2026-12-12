@@ -515,7 +515,13 @@ public final class OfflineApi {
     }
 
     private Reply closeTable(Table table) {
-        journal.findOpenByTable(table.code()).ifPresent(open -> journal.setStatus(open.matchId(), "abandoned"));
+        journal.findOpenByTable(table.code()).ifPresent(open -> {
+            journal.setStatus(open.matchId(), "abandoned");
+            // The abandoned game would otherwise keep its Forge state in the phone's memory until the app restarts.
+            if (engines.ready()) {
+                engines.engine().release(open.matchId());
+            }
+        });
         store.touchTable(table.code(), "closed");
         events.changed(table.code());
         return Reply.noContent();

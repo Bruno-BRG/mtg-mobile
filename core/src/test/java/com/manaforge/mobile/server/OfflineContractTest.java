@@ -218,6 +218,10 @@ class OfflineContractTest {
             return Optional.empty();
         }
 
+        @Override
+        public void release(String matchId) {
+        }
+
         private static MatchView finished(String matchId) {
             return new MatchView(matchId, 0, 2, 1, "main", 0, true, 1, "finished", List.of(), List.of(), null,
                     "test", null, List.of(), List.of(), null, null, List.of(), List.of(), 3);
