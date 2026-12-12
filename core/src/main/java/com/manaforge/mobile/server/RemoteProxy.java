@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.ProtocolException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -48,12 +49,13 @@ public final class RemoteProxy {
         connection.setConnectTimeout(8_000);
         boolean stream = request.path().endsWith("/stream");
         connection.setReadTimeout(stream ? 0 : 60_000);
-        if ("PATCH".equals(request.method())) {
-            // HttpURLConnection has no PATCH; Spring honours the override header.
-            connection.setRequestMethod("POST");
-            connection.setRequestProperty("X-HTTP-Method-Override", "PATCH");
-        } else {
+        try {
+            // Android's HttpURLConnection sends PATCH as it is; the server takes nothing else for a PATCH route.
             connection.setRequestMethod(request.method());
+        } catch (ProtocolException e) {
+            // The desktop JDK's refuses PATCH. Only the desktop build (DesktopMain) gets here.
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("X-HTTP-Method-Override", request.method());
         }
         String cookie = request.headers().get("cookie");
         if (cookie != null && !cookie.isBlank()) {
@@ -66,10 +68,19 @@ public final class RemoteProxy {
         }
         // The server checks Origin on unsafe requests; present the request as its own.
         connection.setRequestProperty("Origin", baseUrl);
-        if (request.body() != null && !request.body().isEmpty()) {
+        // A POST, PUT or PATCH always carries a body, an empty one included: without it HttpURLConnection sends no
+        // Content-Length, and the proxy in front of the server refuses the request ("Fill with bot" posts none).
+        byte[] sent = request.body() == null ? new byte[0] : request.body().getBytes(StandardCharsets.UTF_8);
+        if (sent.length > 0 || Set.of("POST", "PUT", "PATCH").contains(request.method())) {
+            // With output on and no type, HttpURLConnection labels the body a form, which the server refuses. The web
+            // UI sends JSON or nothing, so an untyped body goes as JSON.
+            if (connection.getRequestProperty("Content-Type") == null) {
+                connection.setRequestProperty("Content-Type", "application/json");
+            }
             connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(sent.length);
             try (OutputStream out = connection.getOutputStream()) {
-                out.write(request.body().getBytes(StandardCharsets.UTF_8));
+                out.write(sent);
             }
         }
         int status = connection.getResponseCode();

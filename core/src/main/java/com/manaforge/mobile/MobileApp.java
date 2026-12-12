@@ -166,6 +166,11 @@ public final class MobileApp implements AutoCloseable {
                 connectionLost();
                 checkSoon();
             }
+
+            @Override
+            public String serverUrl() {
+                return MobileApp.this.serverUrl();
+            }
         };
         try {
             LocalServer started = new LocalServer(PORT, offline, mobile, platform.webRoot(), mode);

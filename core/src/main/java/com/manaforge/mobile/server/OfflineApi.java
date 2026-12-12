@@ -517,7 +517,7 @@ public final class OfflineApi {
      */
     private Long botDeck(Table table) {
         List<Deck> fitting = new ArrayList<>(store.communityDecks());
-        store.decks().stream().filter(deck -> "starter".equals(deck.origin())).forEach(fitting::add);
+        fitting.addAll(store.starterDecks());
         fitting.removeIf(deck -> !formatFits(table, deck));
         if (fitting.isEmpty()) {
             fitting.addAll(store.decks().stream().filter(deck -> formatFits(table, deck)).toList());

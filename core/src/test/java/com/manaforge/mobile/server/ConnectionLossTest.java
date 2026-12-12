@@ -71,7 +71,9 @@ class ConnectionLossTest {
             server = null;
             List<String> mine = names(call(base, "/api/decks", 200));
             assertTrue(mine.contains("Account Deck"), "the account's deck was copied to the phone: " + mine);
-            assertTrue(mine.contains("Mono Red Burn"), "the starters are there too: " + mine);
+            assertFalse(mine.contains("Mono Red Burn"), "the starters give way to the account's decks: " + mine);
+            assertTrue(app.store().starterDecks().stream().anyMatch(deck -> deck.name().equals("Mono Red Burn")),
+                    "the bots keep the starters");
             assertFalse(mine.contains("Alice's Elves"), "another player's deck is not listed as the player's own");
             assertFalse(app.online().isPresent());
             JsonObject status = call(base, "/api/mobile/status", 200).getAsJsonObject();

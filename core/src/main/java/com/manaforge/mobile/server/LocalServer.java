@@ -40,6 +40,11 @@ public final class LocalServer extends NanoHTTPD {
 
         /** A request to the server could not connect; the phone answers from now on. */
         void lost();
+
+        /** The ManaForge server's address, which links meant for other people (table invites) point at. */
+        default String serverUrl() {
+            return null;
+        }
     }
 
     private static final Pattern TABLE_PATH = Pattern.compile("^/api/tables/([A-Z0-9]+)(/.*)?$");
@@ -185,7 +190,7 @@ public final class LocalServer extends NanoHTTPD {
         try (InputStream in = file.orElseThrow(() -> ApiException.notFound("Not found"))) {
             byte[] bytes = Io.readAll(in);
             if (name.equals("/index.html")) {
-                bytes = MobileShell.inject(new String(bytes, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
+                bytes = MobileShell.inject(new String(bytes, StandardCharsets.UTF_8), mode.serverUrl()).getBytes(StandardCharsets.UTF_8);
                 return Reply.bytes(TYPES.get("html"), bytes).header("Cache-Control", "no-store");
             }
             String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);

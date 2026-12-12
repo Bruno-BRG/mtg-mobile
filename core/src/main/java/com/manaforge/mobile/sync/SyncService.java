@@ -81,7 +81,9 @@ public final class SyncService {
             parts.add("sign in online to sync your decks");
         } else {
             JsonObject account = user.getAsJsonObject();
-            store.renameProfile(account.get("name").getAsString(), account.get("id").getAsLong());
+            store.saveAccount(account.get("name").getAsString(), account.get("id").getAsLong(), text(account, "title"),
+                    text(account, "avatar_icon"), text(account, "avatar_color"), text(account, "default_sleeve"),
+                    text(account, "default_playmat"), text(account, "card_art_mode"));
             parts.add(decks());
             parts.add(communityDecks());
         }
@@ -114,6 +116,7 @@ public final class SyncService {
         int added = 0;
         int updated = 0;
         int conflicts = 0;
+        int failed = 0;
         for (JsonElement element : summaries) {
             JsonObject deck = element.getAsJsonObject().getAsJsonObject("deck");
             long id = deck.get("id").getAsLong();
@@ -123,11 +126,20 @@ public final class SyncService {
             if (mine != null && updatedAt.equals(mine.remoteUpdatedAt())) {
                 continue;
             }
+            RemoteDeck copy;
+            try {
+                copy = fetchDeck(id, updatedAt);
+            } catch (IOException | RuntimeException e) {
+                // One deck the phone cannot read must not keep the rest of the account's decks off it.
+                System.err.println("Deck " + id + " not synced: " + e);
+                failed++;
+                continue;
+            }
             if (mine != null && mine.changedHere()) {
                 store.detachAsConflict(mine.localId());
                 conflicts++;
             }
-            store.saveRemoteDeck(fetchDeck(id, updatedAt));
+            store.saveRemoteDeck(copy);
             if (mine == null || mine.changedHere()) {
                 added++;
             } else {
@@ -154,6 +166,9 @@ public final class SyncService {
         }
         if (conflicts > 0) {
             out.append(", ").append(conflicts).append(" in conflict (the device's copy was kept)");
+        }
+        if (failed > 0) {
+            out.append(", ").append(failed).append(" could not be read");
         }
         return out.toString();
     }

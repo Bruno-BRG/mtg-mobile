@@ -83,6 +83,21 @@ public final class AppStore {
                 name, remoteUserId, Instant.now().toString());
     }
 
+    /**
+     * The account's profile as the server has it (GET /api/auth/me), so the phone shows the same name, title, avatar,
+     * sleeve and playmat offline. A field the server leaves out keeps the phone's value.
+     */
+    public void saveAccount(String name, long remoteUserId, String title, String avatarIcon, String avatarColor,
+            String defaultSleeve, String defaultPlaymat, String cardArtMode) {
+        profile();
+        db.update("UPDATE profile SET name = ?, remote_user_id = ?, title = COALESCE(?, title), "
+                        + "avatar_icon = COALESCE(?, avatar_icon), avatar_color = COALESCE(?, avatar_color), "
+                        + "default_sleeve = COALESCE(?, default_sleeve), default_playmat = COALESCE(?, default_playmat), "
+                        + "card_art_mode = COALESCE(?, card_art_mode), updated_at = ? WHERE id = 1",
+                name, remoteUserId, title, avatarIcon, avatarColor, defaultSleeve, defaultPlaymat, cardArtMode,
+                Instant.now().toString());
+    }
+
     // Settings -----------------------------------------------------------------------------------------------------
 
     public Optional<String> setting(String key) {
@@ -95,10 +110,19 @@ public final class AppStore {
 
     // Decks --------------------------------------------------------------------------------------------------------
 
-    /** The player's own decks: made on the phone, the starters, and the decks of their account. */
+    /**
+     * The player's own decks: the decks of their account and those made on the phone. The bundled starters are listed
+     * only until the account's decks reach the phone; the bots keep playing them (starterDecks).
+     */
     public List<Deck> decks() {
-        return db.query("SELECT * FROM decks WHERE deleted = 0 AND origin <> 'community' ORDER BY updated_at DESC",
-                AppStore::deck);
+        return db.query("SELECT * FROM decks WHERE deleted = 0 AND origin <> 'community' AND (origin <> 'starter' "
+                + "OR NOT EXISTS (SELECT 1 FROM decks r WHERE r.deleted = 0 AND r.origin = 'remote')) "
+                + "ORDER BY updated_at DESC", AppStore::deck);
+    }
+
+    /** The starter decks bundled with the app, which the offline bots play. */
+    public List<Deck> starterDecks() {
+        return db.query("SELECT * FROM decks WHERE deleted = 0 AND origin = 'starter' ORDER BY name", AppStore::deck);
     }
 
     /** Other players' public decks, copied from the server for the bots and the community list. */
