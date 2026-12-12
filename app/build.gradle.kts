@@ -55,6 +55,11 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }
 
+// Warn when ../mtg is not at the commit this app was verified against (the task and gradle.properties hold the check).
+tasks.named("preBuild") {
+    dependsOn(rootProject.tasks.named("checkManaforgeCommit"))
+}
+
 /*
  * Forge's rules, packed for the phone: res/ without the card scripts, plus res/cardsfolder/cardsfolder.zip with all
  * 34 thousand scripts. Forge reads that zip itself, so the first start extracts about three thousand files, not 37.

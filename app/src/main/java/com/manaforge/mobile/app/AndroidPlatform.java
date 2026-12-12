@@ -18,6 +18,7 @@ import com.manaforge.mobile.util.Io;
 
 import com.manaforge.mobile.store.SqlDriver;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
@@ -35,6 +36,11 @@ final class AndroidPlatform implements Platform {
     AndroidPlatform(Context context, File forgeDir) {
         this.context = context.getApplicationContext();
         this.forgeDir = forgeDir;
+        // Earlier versions copied the catalog to the cache and then to files; drop that 27 MB leftover.
+        File stale = new File(this.context.getCacheDir(), "catalog-bundled.sqlite");
+        if (stale.isFile()) {
+            stale.delete();
+        }
     }
 
     @Override
@@ -47,16 +53,16 @@ final class AndroidPlatform implements Platform {
         return forgeDir;
     }
 
-    /** The catalog shipped in the APK, copied out once so SQLite can open it. */
+    /** Streams the catalog shipped in the APK to its final file, once, instead of copying it out to the cache first. */
     @Override
-    public File bundledCatalog() {
-        File target = new File(context.getCacheDir(), "catalog-bundled.sqlite");
-        try (InputStream in = context.getAssets().open("catalog.sqlite"); OutputStream out = new FileOutputStream(target)) {
+    public void installBundledCatalog(File target) throws IOException {
+        target.getAbsoluteFile().getParentFile().mkdirs();
+        try (InputStream in = context.getAssets().open("catalog.sqlite");
+                OutputStream out = new BufferedOutputStream(new FileOutputStream(target), 1 << 16)) {
             Io.copy(in, out);
         } catch (IOException e) {
             throw new IllegalStateException("The APK has no card catalog.", e);
         }
-        return target;
     }
 
     @Override

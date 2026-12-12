@@ -158,16 +158,41 @@ public final class AppStore {
     /** Replaces a deck's cards. The caller holds the transaction. */
     public void replaceCards(long deckId, DeckText.Lines lines, Catalog catalog) {
         db.update("DELETE FROM deck_cards WHERE deck_id = ?", deckId);
-        addLines(deckId, lines.commanders(), "commander", catalog);
-        addLines(deckId, lines.mainboard(), "mainboard", catalog);
-        addLines(deckId, lines.sideboard(), "sideboard", catalog);
+        var cardNames = new ArrayList<String>();
+        for (List<CardRef> refs : List.of(lines.commanders(), lines.mainboard(), lines.sideboard())) {
+            for (CardRef ref : refs) {
+                cardNames.add(ref.name());
+            }
+        }
+        // One catalog query for every line of the deck, then one INSERT statement for the lot.
+        var scryfallIds = catalog == null ? java.util.Map.<String, String>of() : catalog.scryfallIdsByNames(cardNames);
+        var rows = new ArrayList<Object[]>();
+        collectLines(deckId, lines.commanders(), "commander", scryfallIds, rows);
+        collectLines(deckId, lines.mainboard(), "mainboard", scryfallIds, rows);
+        collectLines(deckId, lines.sideboard(), "sideboard", scryfallIds, rows);
+        insertCards(rows);
     }
 
-    private void addLines(long deckId, List<CardRef> refs, String zone, Catalog catalog) {
+    private static void collectLines(long deckId, List<CardRef> refs, String zone,
+            java.util.Map<String, String> scryfallIds, List<Object[]> rows) {
         for (CardRef ref : refs) {
-            String scryfallId = catalog == null ? null : catalog.byName(ref.name()).map(Catalog.Card::scryfallId).orElse(null);
-            db.insert("INSERT INTO deck_cards (deck_id, scryfall_id, card_name, quantity, zone) VALUES (?, ?, ?, ?, ?)",
-                    deckId, scryfallId, ref.name(), ref.quantity(), zone);
+            rows.add(new Object[] {deckId, scryfallIds.get(Catalog.nameKey(ref.name())), ref.name(), ref.quantity(),
+                    zone});
+        }
+    }
+
+    /** Writes the card lines in as few statements as SQLite allows (its bound-parameter limit is 999). */
+    private void insertCards(List<Object[]> rows) {
+        final int perStatement = 150; // five parameters a row
+        for (int start = 0; start < rows.size(); start += perStatement) {
+            int end = Math.min(start + perStatement, rows.size());
+            var sql = new StringBuilder("INSERT INTO deck_cards (deck_id, scryfall_id, card_name, quantity, zone) VALUES ");
+            var args = new Object[(end - start) * 5];
+            for (int row = start; row < end; row++) {
+                sql.append(row == start ? "" : ", ").append("(?, ?, ?, ?, ?)");
+                System.arraycopy(rows.get(row), 0, args, (row - start) * 5, 5);
+            }
+            db.update(sql.toString(), args);
         }
     }
 

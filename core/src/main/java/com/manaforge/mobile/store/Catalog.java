@@ -2,11 +2,17 @@ package com.manaforge.mobile.store;
 
 import com.manaforge.engine.api.PrintingIndex;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The card catalog on the phone: the same `cards` table the server imports from Scryfall (one row per printing), in
@@ -30,38 +36,44 @@ public final class Catalog implements PrintingIndex {
             String imageArtCrop, String imageNormal) {}
 
     private final Db db;
-    private volatile Map<String, String> byPrinting = Map.of();
-    private volatile Map<String, String> byName = Map.of();
+    private final AtomicLong version = new AtomicLong();
+    /**
+     * The engine asks for the printing of the cards in play, a few dozen names at most. A small cache in front of the
+     * indexed reads beats the two maps of every printing and every name the catalog used to hold at startup.
+     */
+    private final Map<String, String> printingCache = lru();
+    private final Map<String, String> nameCache = lru();
 
     public Catalog(Db db) {
         this.db = db;
         db.script("CREATE INDEX IF NOT EXISTS cards_scryfall ON cards (scryfall_id);\n"
                 + "CREATE INDEX IF NOT EXISTS cards_name_nocase ON cards (name COLLATE NOCASE);\n"
+                // The engine's printing lookups: set code and collector number, ignoring case.
+                + "CREATE INDEX IF NOT EXISTS cards_printing_nocase ON cards "
+                + "(set_code COLLATE NOCASE, collector_number COLLATE NOCASE);\n"
                 // Tokens are not cards a deck can hold, so they live apart from `cards`, as on the server.
                 + "CREATE TABLE IF NOT EXISTS token_printings (scryfall_id TEXT NOT NULL PRIMARY KEY, "
                 + "set_code TEXT NOT NULL, collector_number TEXT NOT NULL, name TEXT NOT NULL, image_art_crop TEXT, "
-                + "image_normal TEXT, updated_at TEXT NOT NULL);\n");
-        rebuildIndex();
+                + "image_normal TEXT, updated_at TEXT NOT NULL);\n"
+                + "CREATE INDEX IF NOT EXISTS token_printings_printing ON token_printings "
+                + "(set_code COLLATE NOCASE, collector_number COLLATE NOCASE);\n");
     }
 
-    /** Reloads the printing lookup. Called after a catalog update replaced the file. */
-    public void rebuildIndex() {
-        var printings = new HashMap<String, String>();
-        var names = new HashMap<String, String>();
-        db.query("SELECT scryfall_id, name, set_code, collector_number FROM cards ORDER BY id", row -> {
-            String id = row.getString(1);
-            printings.putIfAbsent(key(row.getString(3), row.getString(4)), id);
-            names.putIfAbsent(row.getString(2).strip().toLowerCase(Locale.ROOT), id);
-            return null;
+    /**
+     * Changes whenever printings or tokens were added, for callers that count something derived from the catalog (the
+     * missing images, for one) and should not do it again when nothing changed.
+     */
+    public long version() {
+        return version.get();
+    }
+
+    private static Map<String, String> lru() {
+        return Collections.synchronizedMap(new LinkedHashMap<>(128, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > 512;
+            }
         });
-        // Token sets have codes of their own ("tbro"), so their printings never shadow a card's. They stay out of the
-        // name lookup: a token's name ("Soldier") says nothing of its colours or stats.
-        db.query("SELECT scryfall_id, set_code, collector_number FROM token_printings", row -> {
-            printings.putIfAbsent(key(row.getString(2), row.getString(3)), row.getString(1));
-            return null;
-        });
-        byPrinting = printings;
-        byName = names;
     }
 
     public int tokenCount() {
@@ -69,9 +81,9 @@ public final class Catalog implements PrintingIndex {
     }
 
     /**
-     * Adds the server's printings the phone lacks, matched by Scryfall id, and reloads the printing lookup. Rows the
-     * phone already has stay as they are. Answers how many were added. Image addresses are left empty: the image cache
-     * then asks Scryfall by id.
+     * Adds the server's printings the phone lacks, matched by Scryfall id. Rows the phone already has stay as they
+     * are. Answers how many were added. Image addresses are left empty: the image cache then asks Scryfall by id.
+     * The lookups read the table directly, so there is nothing to rebuild per page.
      */
     public int addPrintings(List<Card> printings) {
         int[] added = {0};
@@ -90,7 +102,9 @@ public final class Catalog implements PrintingIndex {
             }
         });
         if (added[0] > 0) {
-            rebuildIndex();
+            printingCache.clear();
+            nameCache.clear();
+            version.incrementAndGet();
         }
         return added[0];
     }
@@ -111,7 +125,7 @@ public final class Catalog implements PrintingIndex {
                 row -> "art_crop".equals(size) ? row.getString(1) : row.getString(2), scryfallId);
     }
 
-    /** Replaces the stored token printings with these, then reloads the printing lookup. */
+    /** Replaces the stored token printings with these. */
     public void replaceTokens(List<TokenPrinting> tokens) {
         String now = java.time.Instant.now().toString();
         db.transaction(() -> {
@@ -123,11 +137,12 @@ public final class Catalog implements PrintingIndex {
                         token.imageNormal(), now);
             }
         });
-        rebuildIndex();
+        printingCache.clear();
+        version.incrementAndGet();
     }
 
     public int size() {
-        return byPrinting.size();
+        return db.one("SELECT COUNT(*) FROM cards", row -> row.getInt(1)).orElse(0);
     }
 
     public Optional<Card> byScryfallId(String scryfallId) {
@@ -159,17 +174,85 @@ public final class Catalog implements PrintingIndex {
                 Catalog::card);
     }
 
+    /**
+     * The Scryfall id of every card, one printing per name as {@link #all()} does, without reading the other twenty
+     * columns. This is the catalog image count's whole input.
+     */
+    public List<String> allScryfallIds() {
+        return db.query("SELECT scryfall_id FROM cards WHERE id IN (SELECT MIN(id) FROM cards GROUP BY name)",
+                row -> row.getString(1));
+    }
+
+    /**
+     * The first printing's Scryfall id for each of these card names, in one indexed query per 400 names. Seeding the
+     * starter decks resolves every line at once instead of one query per card.
+     */
+    public Map<String, String> scryfallIdsByNames(Collection<String> names) {
+        var ids = new HashMap<String, String>();
+        var distinct = new ArrayList<String>();
+        var seen = new HashSet<String>();
+        for (String name : names) {
+            if (name != null) {
+                String key = nameKey(name);
+                if (!key.isEmpty() && seen.add(key)) {
+                    distinct.add(name.strip());
+                }
+            }
+        }
+        for (int start = 0; start < distinct.size(); start += 400) {
+            var chunk = distinct.subList(start, Math.min(start + 400, distinct.size()));
+            String placeholders = String.join(", ", Collections.nCopies(chunk.size(), "?"));
+            db.query("SELECT name, scryfall_id FROM cards WHERE name COLLATE NOCASE IN (" + placeholders
+                            + ") ORDER BY id",
+                    row -> {
+                        ids.putIfAbsent(nameKey(row.getString(1)), row.getString(2));
+                        return null;
+                    }, chunk.toArray());
+        }
+        return ids;
+    }
+
     @Override
     public Optional<String> scryfallId(String setCode, String collectorNumber) {
         if (setCode == null || collectorNumber == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(byPrinting.get(key(setCode, collectorNumber)));
+        String key = key(setCode, collectorNumber);
+        String cached = printingCache.get(key);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
+        // Card printings first and tokens after, as the old map's putIfAbsent order had them.
+        Optional<String> found = db.one("SELECT scryfall_id FROM cards WHERE set_code COLLATE NOCASE = ? "
+                        + "AND collector_number COLLATE NOCASE = ? ORDER BY id LIMIT 1",
+                row -> row.getString(1), setCode.strip(), collectorNumber.strip())
+                .or(() -> db.one("SELECT scryfall_id FROM token_printings WHERE set_code COLLATE NOCASE = ? "
+                                + "AND collector_number COLLATE NOCASE = ? LIMIT 1",
+                        row -> row.getString(1), setCode.strip(), collectorNumber.strip()));
+        found.ifPresent(id -> printingCache.put(key, id));
+        return found;
     }
 
     @Override
     public Optional<String> scryfallIdByName(String name) {
-        return name == null ? Optional.empty() : Optional.ofNullable(byName.get(name.strip().toLowerCase(Locale.ROOT)));
+        if (name == null) {
+            return Optional.empty();
+        }
+        String key = nameKey(name);
+        String cached = nameCache.get(key);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
+        // Token printings stay out of the name lookup: a token's name ("Soldier") says nothing of its colours or stats.
+        Optional<String> found = db.one("SELECT scryfall_id FROM cards WHERE name COLLATE NOCASE = ? ORDER BY id LIMIT 1",
+                row -> row.getString(1), name.strip());
+        found.ifPresent(id -> nameCache.put(key, id));
+        return found;
+    }
+
+    /** The key both name lookups (single and batch) and the callers use, so stripping and case never drift. */
+    public static String nameKey(String name) {
+        return name == null ? "" : name.strip().toLowerCase(Locale.ROOT);
     }
 
     private static String key(String setCode, String collectorNumber) {

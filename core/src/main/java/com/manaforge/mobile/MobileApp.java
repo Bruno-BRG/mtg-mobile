@@ -22,8 +22,6 @@ import com.manaforge.mobile.sync.UpdateChecker;
 import java.io.File;
 import java.io.IOException;
 import java.net.BindException;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
@@ -75,7 +73,10 @@ public final class MobileApp implements AutoCloseable {
     private volatile boolean online;
     private volatile boolean reachable;
     private volatile int missingAll = -1;
+    private volatile long missingAllVersion = -1;
     private volatile String updateMessage;
+    /** The session cookie last written to the store, so the watcher does not fsync the same value every 15 s. */
+    private volatile String sessionCookie;
     private final ExecutorService syncer = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "mobile-sync");
         thread.setDaemon(true);
@@ -94,7 +95,7 @@ public final class MobileApp implements AutoCloseable {
 
         File catalogFile = new File(data, "catalog.db");
         if (!catalogFile.isFile()) {
-            Files.copy(platform.bundledCatalog().toPath(), catalogFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            platform.installBundledCatalog(catalogFile);
         }
         appDb = new Db(platform.openDatabase(new File(data, "app.db")));
         catalogDb = new Db(platform.openDatabase(catalogFile));
@@ -113,20 +114,20 @@ public final class MobileApp implements AutoCloseable {
         remote = new RemoteClient(this::serverUrl, () -> proxy.sessionCookie());
         updates = new UpdateChecker(remote, platform.appVersionCode());
         sync = new SyncService(store, remote, updates, new CatalogUpdater(catalog, store, remote));
-        store.setting("session.cookie").ifPresent(cookie -> proxy.rememberCookie(cookie));
+        sessionCookie = store.setting("session.cookie").orElse(null);
+        if (sessionCookie != null) {
+            proxy.rememberCookie(sessionCookie);
+        }
 
         var offline = new OfflineApi(store, catalog, imageCache, engineAccess(), journal);
         var mobile = new MobileApi(this);
         server = startServer(offline, mobile);
 
-        reachable = platform.hasNetwork() && proxy.reachable();
-        online = "auto".equals(preferredMode()) && reachable;
+        // The web view opens as soon as the app is built, offline until the server answers: the first reachability
+        // check, the missing-image count and the token refresh run on the watcher thread after this returns.
         watcher.scheduleWithFixedDelay(this::watch, WATCH_SECONDS, WATCH_SECONDS, TimeUnit.SECONDS);
+        watcher.execute(this::watch);
         watcher.execute(this::countMissingImages);
-        watcher.execute(this::refreshTokensWhenDue);
-        if (reachable) {
-            syncNow();
-        }
         platform.watchNetwork(this::networkChanged);
     }
 
@@ -216,8 +217,9 @@ public final class MobileApp implements AutoCloseable {
         reachable = platform.hasNetwork() && proxy.reachable();
         online = "auto".equals(preferredMode()) && reachable;
         String cookie = proxy.sessionCookie();
-        if (cookie != null) {
+        if (cookie != null && !cookie.equals(sessionCookie)) {
             store.setSetting("session.cookie", cookie);
+            sessionCookie = cookie;
         }
         if (reachable && (!was || !Objects.equals(cookie, syncedCookie)
                 || syncedAt.isBefore(Instant.now().minus(SYNC_EVERY)))) {
@@ -236,9 +238,14 @@ public final class MobileApp implements AutoCloseable {
         });
     }
 
+    /** Counts what the image downloader still needs, one column per printing, and only when the catalog changed. */
     private void countMissingImages() {
-        missingAll = images.missing(catalog.all().stream().map(Catalog.Card::scryfallId).toList()).size()
-                + images.missing(catalog.tokenIds()).size();
+        long version = catalog.version();
+        if (missingAllVersion == version) {
+            return;
+        }
+        missingAll = images.missing(catalog.allScryfallIds()).size() + images.missing(catalog.tokenIds()).size();
+        missingAllVersion = version;
     }
 
     private OfflineApi.Engines engineAccess() {
