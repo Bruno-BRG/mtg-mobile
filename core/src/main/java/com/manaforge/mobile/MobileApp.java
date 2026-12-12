@@ -123,8 +123,11 @@ public final class MobileApp implements AutoCloseable {
         var mobile = new MobileApi(this);
         server = startServer(offline, mobile);
 
-        // The web view opens as soon as the app is built, offline until the server answers: the first reachability
-        // check, the missing-image count and the token refresh run on the watcher thread after this returns.
+        // The web view opens as soon as the app is built, in the mode the last check found, so a player who was online
+        // does not see the page load offline and reload a moment later. The first reachability check, the
+        // missing-image count and the token refresh run on the watcher thread after this returns and correct it.
+        online = "auto".equals(preferredMode()) && platform.hasNetwork()
+                && store.setting("last.online").map(Boolean::parseBoolean).orElse(false);
         watcher.scheduleWithFixedDelay(this::watch, WATCH_SECONDS, WATCH_SECONDS, TimeUnit.SECONDS);
         watcher.execute(this::watch);
         watcher.execute(this::countMissingImages);
@@ -216,6 +219,10 @@ public final class MobileApp implements AutoCloseable {
         boolean was = reachable;
         reachable = platform.hasNetwork() && proxy.reachable();
         online = "auto".equals(preferredMode()) && reachable;
+        String lastOnline = Boolean.toString(online);
+        if (!lastOnline.equals(store.setting("last.online").orElse(null))) {
+            store.setSetting("last.online", lastOnline);
+        }
         String cookie = proxy.sessionCookie();
         if (cookie != null && !cookie.equals(sessionCookie)) {
             store.setSetting("session.cookie", cookie);
@@ -234,6 +241,9 @@ public final class MobileApp implements AutoCloseable {
         syncedAt = Instant.now();
         syncer.execute(() -> {
             sync.run();
+            // Decks or the catalog may have changed, and images may have arrived since the last count.
+            images.invalidateMissing();
+            missingAllVersion = -1;
             countMissingImages();
         });
     }

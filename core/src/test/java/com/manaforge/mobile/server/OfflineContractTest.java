@@ -119,7 +119,7 @@ class OfflineContractTest {
         assertTrue(body.has("data"), "docs/API.md answers { data: Card[] }");
         assertFalse(body.has("printings"), "the old shape made the card inspector crash");
         JsonArray data = body.getAsJsonArray("data");
-        assertEquals(1, data.size(), "the phone's catalog offers one printing lookup");
+        assertEquals(2, data.size(), "every printing of the card, as the server answers");
         assertEquals("Shock", data.get(0).getAsJsonObject().get("name").getAsString());
     }
 

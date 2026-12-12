@@ -192,16 +192,13 @@ public final class OfflineApi {
                 "total", catalog.count(query))));
     }
 
-    /**
-     * The printings of one card for the art picker (docs/API.md answers { data: Card[] }). The phone's catalog keeps
-     * every printing but offers only single lookups, so the first printing of the same name is answered as a
-     * one-element list; the picker still works, it just shows one art.
-     */
+    /** Every printing of one card, for the art picker: docs/API.md answers { data: Card[] }. */
     private Reply printings(String scryfallId) {
         Catalog.Card card = catalog.byScryfallId(scryfallId)
                 .orElseThrow(() -> ApiException.notFound("Unknown card."));
-        Catalog.Card printing = catalog.byName(card.name()).orElse(card);
-        return Reply.ok(Map.of("data", List.of(cardJson(printing))));
+        List<Map<String, Object>> data = catalog.printings(card.name()).stream().map(OfflineApi::cardJson)
+                .collect(java.util.stream.Collectors.toList());
+        return Reply.ok(Map.of("data", data.isEmpty() ? List.of(cardJson(card)) : data));
     }
 
     /**
@@ -396,9 +393,9 @@ public final class OfflineApi {
             legalityCache.put(key, answer);
             return answer;
         } catch (RuntimeException e) {
-            // A real failure is not "still loading": answer as the server would (500), not with a silent null.
+            // Logged, and left unknown for this deck only: one deck Forge cannot check must not fail the whole list.
             System.err.println("Deck " + deck.id() + " legality could not be checked: " + e);
-            throw e;
+            return null;
         }
     }
 

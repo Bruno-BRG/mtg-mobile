@@ -154,6 +154,12 @@ public final class Catalog implements PrintingIndex {
                 Catalog::card, name.strip());
     }
 
+    /** Every printing of the card with this name, oldest row first, for the art picker. */
+    public List<Card> printings(String name) {
+        return db.query("SELECT " + COLUMNS + " FROM cards WHERE name = ? COLLATE NOCASE ORDER BY id",
+                Catalog::card, name.strip());
+    }
+
     /** Cards whose name contains the query, names that start with it first. One printing per name. */
     public List<Card> search(String query, int page, int perPage) {
         String like = "%" + query.strip().replace("%", "").replace("_", "") + "%";
@@ -220,7 +226,7 @@ public final class Catalog implements PrintingIndex {
         String key = key(setCode, collectorNumber);
         String cached = printingCache.get(key);
         if (cached != null) {
-            return Optional.of(cached);
+            return cached.isEmpty() ? Optional.empty() : Optional.of(cached);
         }
         // Card printings first and tokens after, as the old map's putIfAbsent order had them.
         Optional<String> found = db.one("SELECT scryfall_id FROM cards WHERE set_code COLLATE NOCASE = ? "
@@ -229,7 +235,8 @@ public final class Catalog implements PrintingIndex {
                 .or(() -> db.one("SELECT scryfall_id FROM token_printings WHERE set_code COLLATE NOCASE = ? "
                                 + "AND collector_number COLLATE NOCASE = ? LIMIT 1",
                         row -> row.getString(1), setCode.strip(), collectorNumber.strip()));
-        found.ifPresent(id -> printingCache.put(key, id));
+        // A miss is remembered too (as ""): the engine asks for the same unknown printing on every frame.
+        printingCache.put(key, found.orElse(""));
         return found;
     }
 
@@ -241,12 +248,12 @@ public final class Catalog implements PrintingIndex {
         String key = nameKey(name);
         String cached = nameCache.get(key);
         if (cached != null) {
-            return Optional.of(cached);
+            return cached.isEmpty() ? Optional.empty() : Optional.of(cached);
         }
         // Token printings stay out of the name lookup: a token's name ("Soldier") says nothing of its colours or stats.
         Optional<String> found = db.one("SELECT scryfall_id FROM cards WHERE name COLLATE NOCASE = ? ORDER BY id LIMIT 1",
                 row -> row.getString(1), name.strip());
-        found.ifPresent(id -> nameCache.put(key, id));
+        nameCache.put(key, found.orElse(""));
         return found;
     }
 

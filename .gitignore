@@ -11,3 +11,6 @@ local.properties
 /out/
 e2e/node_modules/
 *.apk
+
+hs_err_pid*.log
+replay_pid*.log
