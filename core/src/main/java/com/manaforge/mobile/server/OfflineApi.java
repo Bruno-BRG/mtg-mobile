@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,6 +67,8 @@ public final class OfflineApi {
     private final TableEvents events = new TableEvents();
     private final SecureRandom random = new SecureRandom();
     private final List<Route> routes = new ArrayList<>();
+    /** Legality per deck version ("id|updated_at"), so listing decks does not re-run Forge's checks each poll. */
+    private final Map<String, Map<String, Object>> legalityCache = new ConcurrentHashMap<>();
 
     /** The engine and its catalog, which may still be loading Forge's card database. */
     public interface Engines {
@@ -91,8 +94,9 @@ public final class OfflineApi {
         post("/api/auth/logout", (r, m) -> Reply.noContent());
 
         get("/api/cards/search", (r, m) -> searchCards(r));
+        get("/api/cards/image", (r, m) -> cardImageByName(r.param("name", ""), r.param("size", "normal")));
         get("/api/cards/([^/]+)/image", (r, m) -> cardImage(m.group(1), r.param("size", "normal")));
-        get("/api/cards/([^/]+)/printings", (r, m) -> Reply.ok(Map.of("printings", List.of())));
+        get("/api/cards/([^/]+)/printings", (r, m) -> printings(m.group(1)));
         get("/api/cards/([^/]+)", (r, m) -> Reply.ok(cardJson(catalog.byScryfallId(m.group(1))
                 .orElseThrow(() -> ApiException.notFound("Unknown card.")))));
 
@@ -188,6 +192,48 @@ public final class OfflineApi {
                 "total", catalog.count(query))));
     }
 
+    /**
+     * The printings of one card for the art picker (docs/API.md answers { data: Card[] }). The phone's catalog keeps
+     * every printing but offers only single lookups, so the first printing of the same name is answered as a
+     * one-element list; the picker still works, it just shows one art.
+     */
+    private Reply printings(String scryfallId) {
+        Catalog.Card card = catalog.byScryfallId(scryfallId)
+                .orElseThrow(() -> ApiException.notFound("Unknown card."));
+        Catalog.Card printing = catalog.byName(card.name()).orElse(card);
+        return Reply.ok(Map.of("data", List.of(cardJson(printing))));
+    }
+
+    /**
+     * The image of a card by name, as the server's GET /api/cards/image. The name is matched exactly, ignoring case,
+     * or by the front face of a split card ("Fire // Ice").
+     */
+    private Reply cardImageByName(String name, String size) throws IOException {
+        String wanted = name == null ? "" : name.strip();
+        if (wanted.isEmpty()) {
+            throw ApiException.notFound("Unknown card.");
+        }
+        Catalog.Card found = cardByName(wanted).orElseThrow(() -> ApiException.notFound("Unknown card."));
+        return cardImage(found.scryfallId(), size);
+    }
+
+    /** An exact name ignoring case, or the card whose front face is that name ("Fire" for "Fire // Ice"). */
+    private Optional<Catalog.Card> cardByName(String wanted) {
+        Optional<Catalog.Card> exact = catalog.byName(wanted);
+        if (exact.isPresent()) {
+            return exact;
+        }
+        int split = wanted.indexOf('/');
+        String front = (split > 0 ? wanted.substring(0, split) : wanted).strip();
+        String prefix = (front + " // ").toLowerCase(Locale.ROOT);
+        for (Catalog.Card card : catalog.search(front, 1, 24)) {
+            if (card.name().toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                return Optional.of(card);
+            }
+        }
+        return Optional.empty();
+    }
+
     private Reply cardImage(String scryfallId, String size) throws IOException {
         if (!ImageCache.SIZES.contains(size)) {
             throw ApiException.invalid("size", "Unknown image size.");
@@ -276,7 +322,7 @@ public final class OfflineApi {
                 .mapToInt(DeckCard::quantity).sum());
         out.put("power", power());
         out.put("cover", cover(cards));
-        out.put("legality", legality(deck));
+        out.put("legality", legality(deck, cards));
         out.put("value", null);
         return out;
     }
@@ -304,7 +350,7 @@ public final class OfflineApi {
         out.put("power", power());
         out.put("owner_name", ownerName(deck));
         out.put("can_edit", false);
-        out.put("legality", legality(deck));
+        out.put("legality", legality(deck, cards));
         out.put("value", null);
         out.put("cover", cover(cards));
         return out;
@@ -327,20 +373,32 @@ public final class OfflineApi {
                 "is_commander", "commander".equals(pick.zone()));
     }
 
-    private Map<String, Object> legality(Deck deck) {
-        if (!engines.ready() || "casual".equals(deck.format())) {
-            return "casual".equals(deck.format()) ? Map.of("legal", true, "problems", List.of()) : null;
+    private Map<String, Object> legality(Deck deck, List<DeckCard> cards) {
+        if ("casual".equals(deck.format())) {
+            return Map.of("legal", true, "problems", List.of());
+        }
+        // Null only while Forge's card database loads, as the server answers.
+        if (!engines.ready()) {
+            return null;
+        }
+        String key = deck.id() + "|" + deck.updatedAt();
+        Map<String, Object> cached = legalityCache.get(key);
+        if (cached != null) {
+            return cached;
         }
         try {
-            List<DeckCard> cards = store.deckCards(deck.id());
             var lines = new com.manaforge.engine.api.EngineTypes.DeckLines(
                     refs(cards, "mainboard"), refs(cards, "sideboard"), refs(cards, "commander"));
             FormatReport report = engines.catalog().formatReport(deck.format(), lines);
             var problems = new ArrayList<String>(report.deckProblems());
             problems.addAll(report.cardProblems());
-            return Map.of("legal", problems.isEmpty(), "problems", problems);
+            Map<String, Object> answer = Map.of("legal", problems.isEmpty(), "problems", problems);
+            legalityCache.put(key, answer);
+            return answer;
         } catch (RuntimeException e) {
-            return null;
+            // A real failure is not "still loading": answer as the server would (500), not with a silent null.
+            System.err.println("Deck " + deck.id() + " legality could not be checked: " + e);
+            throw e;
         }
     }
 
@@ -612,10 +670,11 @@ public final class OfflineApi {
     private Reply concede(String code) {
         String matchId = openMatchId(code);
         MatchView view = engines.engine().concede(matchId, 0);
-        if (view.finished()) {
-            throw ApiException.conflict("The match is over.");
-        }
+        // A concession may be the move that ends the match (two seats: the other seat wins at once); that is a 200,
+        // as on the server. Only a match that was already over has no open record and answers 404.
+        journal.setStatus(matchId, view.status());
         events.changed(code);
+        store.touchTable(code, null);
         return Reply.ok(matchEnvelope(view));
     }
 

@@ -47,8 +47,9 @@ public final class RemoteProxy {
         HttpURLConnection connection = (HttpURLConnection) new URL(target).openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(8_000);
-        boolean stream = request.path().endsWith("/stream");
-        connection.setReadTimeout(stream ? 0 : 60_000);
+        // Event streams included: the server sends a keepalive every 15 s, so a minute without a byte means it
+        // vanished, and closing the answer lets the web view's EventSource reconnect instead of holding this thread.
+        connection.setReadTimeout(60_000);
         try {
             // Android's HttpURLConnection sends PATCH as it is; the server takes nothing else for a PATCH route.
             connection.setRequestMethod(request.method());
@@ -96,7 +97,9 @@ public final class RemoteProxy {
                 int index = 0;
                 for (String setCookie : header.getValue()) {
                     // NanoHTTPD keeps one value per header name; numbered names are folded back in LocalServer.
-                    reply.header("Set-Cookie" + (index++ == 0 ? "" : "#" + index), localCookie(setCookie));
+                    // The first is plain, the next ones #1, #2, matching the order the browser must receive.
+                    reply.header(index == 0 ? "Set-Cookie" : "Set-Cookie#" + index, localCookie(setCookie));
+                    index++;
                 }
             } else if (name.equals("cache-control") || name.equals("content-disposition") || name.equals("location")) {
                 reply.header(header.getKey(), String.join(", ", header.getValue()));

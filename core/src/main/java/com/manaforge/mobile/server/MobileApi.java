@@ -19,8 +19,11 @@ import java.util.Optional;
  */
 public final class MobileApi {
 
-    /** A normal-size card image from Scryfall is about this big; the estimate improves once some are on the phone. */
-    private static final long TYPICAL_IMAGE_BYTES = 95_000;
+    /**
+     * Both sizes of one card (the table's normal and the covers' art_crop) are about this big; the estimate improves
+     * once some are on the phone.
+     */
+    private static final long TYPICAL_IMAGE_BYTES = 130_000;
 
     private final MobileApp app;
 
@@ -107,7 +110,7 @@ public final class MobileApi {
     }
 
     private Map<String, Object> missing(String scope) {
-        int missing = app.images().missing(ids(scope)).size();
+        int missing = app.images().cachedMissing(scope, () -> ids(scope));
         return Map.of("scope", scope, "missing", missing, "estimated_bytes", missing * averageImageBytes());
     }
 
@@ -135,9 +138,9 @@ public final class MobileApi {
         out.put("catalog_printings", app.catalog().size());
 
         var images = new LinkedHashMap<String, Object>();
-        images.put("missing_decks", app.images().missing(app.store().deckScryfallIds()).size());
+        images.put("missing_decks", app.images().cachedMissing("decks", app.store()::deckScryfallIds));
         images.put("missing_all", app.missingAllEstimate());
-        images.put("missing_tokens", app.images().missing(app.catalog().tokenIds()).size());
+        images.put("missing_tokens", app.images().cachedMissing("tokens", app.catalog()::tokenIds));
         images.put("cached_bytes", app.imageCache().bytesOnDisk());
         images.put("average_bytes", averageImageBytes());
         images.put("progress", app.images().progress());
@@ -145,7 +148,7 @@ public final class MobileApi {
 
         var offline = new LinkedHashMap<String, Object>();
         offline.put("preparing", app.preparing());
-        offline.put("missing", app.images().missing(ids("offline")).size());
+        offline.put("missing", app.images().cachedMissing("offline", () -> ids("offline")));
         offline.put("missing_every_card", app.missingAllEstimate());
         offline.put("signed_in", app.store().profile().remoteUserId() != null);
         out.put("offline", offline);

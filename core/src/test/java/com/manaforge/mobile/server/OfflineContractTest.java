@@ -1,0 +1,226 @@
+package com.manaforge.mobile.server;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.manaforge.engine.api.EngineCatalog;
+import com.manaforge.engine.api.EngineTypes.MatchRecord;
+import com.manaforge.engine.api.EngineTypes.MatchSpec;
+import com.manaforge.engine.api.EngineTypes.MatchView;
+import com.manaforge.engine.api.EngineTypes.OptionView;
+import com.manaforge.engine.api.MatchEngine;
+import com.manaforge.mobile.images.ImageCache;
+import com.manaforge.mobile.store.AppStore;
+import com.manaforge.mobile.store.Catalog;
+import com.manaforge.mobile.store.Db;
+import com.manaforge.mobile.store.JdbcDriver;
+import com.manaforge.mobile.store.MemoryJournal;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** The offline API's answers where they must match the server's contract exactly. */
+class OfflineContractTest {
+
+    private static final String SCHEMA = "CREATE TABLE cards (id integer primary key autoincrement not null, "
+            + "scryfall_id varchar not null, name varchar not null, mana_cost varchar not null default '', "
+            + "cmc double not null default 0, type_line varchar not null default '', "
+            + "oracle_text text not null default '', flavor_text text null, colors varchar not null default '', "
+            + "color_identity varchar not null default '', power varchar null, toughness varchar null, "
+            + "loyalty varchar null, rarity varchar not null default 'common', set_code varchar not null default '', "
+            + "set_name varchar not null default '', collector_number varchar not null default '', "
+            + "artist varchar not null default '', keywords varchar not null default '', created_at datetime null, "
+            + "updated_at datetime null, image_art_crop varchar not null default '', "
+            + "image_normal varchar not null default '');\n"
+            + "CREATE UNIQUE INDEX cards_scryfall_id_unique ON cards (scryfall_id);\n"
+            + "INSERT INTO cards (scryfall_id, name, type_line, set_code, collector_number) "
+            + "VALUES ('shock-1', 'Shock', 'Instant', 'm21', '159');\n"
+            + "INSERT INTO cards (scryfall_id, name, type_line, set_code, collector_number) "
+            + "VALUES ('shock-2', 'Shock', 'Instant', '2xm', '130');\n"
+            + "INSERT INTO cards (scryfall_id, name, type_line, set_code, collector_number) "
+            + "VALUES ('fire-ice-1', 'Fire // Ice', 'Instant // Instant', 'apc', '128');\n";
+
+    @TempDir
+    Path dir;
+
+    private Db appDb;
+    private Db catalogDb;
+    private AppStore store;
+    private Catalog catalog;
+    private ImageCache images;
+    private MemoryJournal journal;
+    private OfflineApi api;
+    private FakeEngine engine;
+
+    @BeforeEach
+    void setUp() {
+        appDb = new Db(new JdbcDriver(dir.resolve("app.db").toFile()));
+        catalogDb = new Db(new JdbcDriver(dir.resolve("catalog.db").toFile()));
+        catalogDb.script(SCHEMA);
+        store = new AppStore(appDb);
+        catalog = new Catalog(catalogDb);
+        images = new ImageCache(new File(dir.toFile(), "images"), catalog);
+        journal = new MemoryJournal();
+        engine = new FakeEngine();
+        OfflineApi.Engines engines = new OfflineApi.Engines() {
+            @Override
+            public boolean ready() {
+                return true;
+            }
+
+            @Override
+            public MatchEngine engine() {
+                return engine;
+            }
+
+            @Override
+            public EngineCatalog catalog() {
+                return null;
+            }
+
+            @Override
+            public String forgeRevision() {
+                return "test";
+            }
+        };
+        api = new OfflineApi(store, catalog, images, engines, journal);
+    }
+
+    @AfterEach
+    void tearDown() {
+        appDb.close();
+        catalogDb.close();
+    }
+
+    @Test
+    void printingsAnswerTheServerShapeWithData() throws Exception {
+        Reply reply = api.handle(request("GET", "/api/cards/shock-1/printings", Map.of())).orElseThrow();
+
+        assertEquals(200, reply.status());
+        JsonObject body = JsonParser.parseString(new String(reply.body(), StandardCharsets.UTF_8)).getAsJsonObject();
+        assertTrue(body.has("data"), "docs/API.md answers { data: Card[] }");
+        assertFalse(body.has("printings"), "the old shape made the card inspector crash");
+        JsonArray data = body.getAsJsonArray("data");
+        assertEquals(1, data.size(), "the phone's catalog offers one printing lookup");
+        assertEquals("Shock", data.get(0).getAsJsonObject().get("name").getAsString());
+    }
+
+    @Test
+    void printingsOfAnUnknownCardAre404() {
+        ApiException failure = assertThrows(ApiException.class,
+                () -> api.handle(request("GET", "/api/cards/nope/printings", Map.of())));
+        assertEquals(404, failure.status);
+    }
+
+    @Test
+    void anImageResolvesByNameIgnoringCaseOrByItsFrontFace() throws Exception {
+        byte[] normal = "normal-image".getBytes(StandardCharsets.UTF_8);
+        writeImage("shock-1", "normal", normal);
+        byte[] front = "fire-image".getBytes(StandardCharsets.UTF_8);
+        writeImage("fire-ice-1", "normal", front);
+
+        Reply byName = api.handle(request("GET", "/api/cards/image",
+                Map.of("name", "shock", "size", "normal"))).orElseThrow();
+        assertEquals(200, byName.status());
+        assertEquals("image/jpeg", byName.contentType());
+        assertArrayEquals(normal, byName.body());
+
+        Reply byFront = api.handle(request("GET", "/api/cards/image",
+                Map.of("name", "Fire", "size", "normal"))).orElseThrow();
+        assertArrayEquals(front, byFront.body(), "a split card answers for its front face");
+
+        ApiException unknown = assertThrows(ApiException.class,
+                () -> api.handle(request("GET", "/api/cards/image", Map.of("name", "Nothing"))));
+        assertEquals(404, unknown.status);
+    }
+
+    @Test
+    void aConcedeThatEndsTheMatchAnswers200() throws Exception {
+        AppStore.Table table = store.createTable("Test", "casual", 2, 20, null, "Me");
+        journal.create(new MatchRecord("m_1", table.code(), 1L, List.of(), "running", Instant.now(), "test", null));
+
+        Reply reply = api.handle(request("POST", "/api/tables/" + table.code() + "/match/concede", Map.of()))
+                .orElseThrow();
+
+        assertEquals(200, reply.status(), "the API answers 200 { match } when the concession ends the match");
+        JsonObject body = JsonParser.parseString(new String(reply.body(), StandardCharsets.UTF_8)).getAsJsonObject();
+        assertEquals("finished", body.getAsJsonObject("match").get("status").getAsString());
+        assertFalse(journal.findOpenByTable(table.code()).isPresent(), "the finished match is no longer open");
+    }
+
+    private void writeImage(String scryfallId, String size, byte[] bytes) throws Exception {
+        File file = images.file(scryfallId, size);
+        Files.createDirectories(file.getParentFile().toPath());
+        Files.write(file.toPath(), bytes);
+    }
+
+    private static Request request(String method, String path, Map<String, String> query) {
+        return new Request(method, path, query, "", Map.of());
+    }
+
+    /** Enough of the engine for the concede route: it answers a finished view, as a two-seat concession does. */
+    private static final class FakeEngine implements MatchEngine {
+        @Override
+        public MatchView start(MatchSpec spec) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public MatchView view(String matchId, int seat) {
+            return finished(matchId);
+        }
+
+        @Override
+        public MatchView submit(String matchId, int seat, long revision, long promptId, int optionId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public MatchView submitStep(String matchId, int seat, long revision, long promptId, int optionId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<OptionView> searchOptions(String matchId, int seat, long promptId, String query, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public MatchView concede(String matchId, int seat) {
+            return finished(matchId);
+        }
+
+        @Override
+        public List<com.manaforge.engine.api.EngineTypes.LogLine> transcript(String matchId, int seat) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<MatchView> awaitChange(String matchId, int seat, long sinceFrame, Duration timeout) {
+            return Optional.empty();
+        }
+
+        private static MatchView finished(String matchId) {
+            return new MatchView(matchId, 0, 2, 1, "main", 0, true, 1, "finished", List.of(), List.of(), null,
+                    "test", null, List.of(), List.of(), null, null, List.of(), List.of(), 3);
+        }
+    }
+}

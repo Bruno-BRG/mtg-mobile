@@ -17,7 +17,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,10 +62,19 @@ public final class LocalServer extends NanoHTTPD {
             Map.entry("ogg", "audio/ogg"), Map.entry("wav", "audio/wav"), Map.entry("txt", "text/plain"),
             Map.entry("wgsl", "text/plain"), Map.entry("glb", "model/gltf-binary"));
 
+    /** The built web UI is about 2 MB and does not change while the app runs; files up to 1 MB stay in memory. */
+    private static final long STATIC_FILE_LIMIT = 1024 * 1024;
+    private static final long STATIC_CACHE_LIMIT = 8L * 1024 * 1024;
+
     private final OfflineApi offline;
     private final MobileApi mobile;
     private final WebRoot web;
     private final Mode mode;
+    private final Map<String, byte[]> staticCache = new ConcurrentHashMap<>();
+    private final AtomicLong staticBytes = new AtomicLong();
+    private final Object indexLock = new Object();
+    private volatile String indexServerUrl;
+    private volatile byte[] indexHtml;
 
     public LocalServer(int port, OfflineApi offline, MobileApi mobile, WebRoot web, Mode mode) {
         super("127.0.0.1", port);
@@ -116,8 +128,10 @@ public final class LocalServer extends NanoHTTPD {
             return mobile.handle(request).orElseThrow(() -> ApiException.notFound("Unknown route."));
         }
         Optional<RemoteProxy> online = mode.online();
-        // Card images are served from the phone's cache in both modes; online the cache fills from Scryfall.
-        boolean image = path.startsWith("/api/cards/") && path.endsWith("/image");
+        // Card images are served from the phone's cache in both modes; online the cache fills from Scryfall. The
+        // by-name image route is the server's own (it resolves the name in its catalog), so online it is proxied.
+        boolean image = path.startsWith("/api/cards/") && path.endsWith("/image")
+                && !path.equals("/api/cards/image");
         if (online.isPresent() && !image && !localTable(path)) {
             try {
                 return online.get().forward(request, session.getQueryParameterString());
@@ -178,6 +192,12 @@ public final class LocalServer extends NanoHTTPD {
             return Reply.bytes("text/javascript", "self.registration.unregister();".getBytes(StandardCharsets.UTF_8))
                     .header("Cache-Control", "no-store");
         }
+        if (!clean.equals("/index.html")) {
+            byte[] cached = staticCache.get(clean);
+            if (cached != null) {
+                return staticReply(clean, cached);
+            }
+        }
         Optional<InputStream> file = web.open(clean.substring(1));
         String name = clean;
         if (file.isEmpty()) {
@@ -190,12 +210,44 @@ public final class LocalServer extends NanoHTTPD {
         try (InputStream in = file.orElseThrow(() -> ApiException.notFound("Not found"))) {
             byte[] bytes = Io.readAll(in);
             if (name.equals("/index.html")) {
-                bytes = MobileShell.inject(new String(bytes, StandardCharsets.UTF_8), mode.serverUrl()).getBytes(StandardCharsets.UTF_8);
-                return Reply.bytes(TYPES.get("html"), bytes).header("Cache-Control", "no-store");
+                return Reply.bytes(TYPES.get("html"), index(bytes)).header("Cache-Control", "no-store");
             }
-            String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
-            Reply reply = Reply.bytes(TYPES.getOrDefault(extension, "application/octet-stream"), bytes);
-            return name.startsWith("/assets/") ? reply.header("Cache-Control", "public, max-age=31536000, immutable") : reply;
+            remember(clean, bytes);
+            return staticReply(name, bytes);
+        }
+    }
+
+    /** index.html with the phone's shell injected once per server address; the built file never changes in a run. */
+    private byte[] index(byte[] raw) {
+        String url = mode.serverUrl();
+        if (indexHtml == null || !Objects.equals(indexServerUrl, url)) {
+            synchronized (indexLock) {
+                if (indexHtml == null || !Objects.equals(indexServerUrl, url)) {
+                    indexHtml = MobileShell.inject(new String(raw, StandardCharsets.UTF_8), url)
+                            .getBytes(StandardCharsets.UTF_8);
+                    indexServerUrl = url;
+                }
+            }
+        }
+        return indexHtml;
+    }
+
+    private Reply staticReply(String name, byte[] bytes) {
+        String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        Reply reply = Reply.bytes(TYPES.getOrDefault(extension, "application/octet-stream"), bytes);
+        return name.startsWith("/assets/") ? reply.header("Cache-Control", "public, max-age=31536000, immutable") : reply;
+    }
+
+    /** Keeps a small web file in memory, up to the cache's total limit. */
+    private void remember(String path, byte[] bytes) {
+        if (bytes.length >= STATIC_FILE_LIMIT || staticCache.containsKey(path)) {
+            return;
+        }
+        if (staticBytes.get() + bytes.length > STATIC_CACHE_LIMIT) {
+            return;
+        }
+        if (staticCache.putIfAbsent(path, bytes) == null) {
+            staticBytes.addAndGet(bytes.length);
         }
     }
 
@@ -221,7 +273,6 @@ public final class LocalServer extends NanoHTTPD {
             response = new MultiCookieResponse(status, reply.contentType(), new ByteArrayInputStream(reply.body()),
                     reply.body().length);
         }
-        response.setGzipEncoding(false);
         reply.headers().forEach(response::addHeader);
         return response;
     }
