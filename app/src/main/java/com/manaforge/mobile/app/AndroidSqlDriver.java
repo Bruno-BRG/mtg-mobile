@@ -11,7 +11,9 @@ import com.manaforge.mobile.store.SqlDriver;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** SQLite through Android's own library. Arguments keep their types (rawQuery would turn them all into text). */
 final class AndroidSqlDriver implements SqlDriver {
@@ -106,8 +108,15 @@ final class AndroidSqlDriver implements SqlDriver {
         }
     }
 
-    /** JDBC-style columns over a cursor: indexes start at 1. */
-    private record CursorColumns(Cursor cursor) implements Columns {
+    /** JDBC-style columns over a cursor: indexes start at 1. The name-to-index map is built once per cursor. */
+    private static final class CursorColumns implements Columns {
+        private final Cursor cursor;
+        private Map<String, Integer> indexes;
+
+        CursorColumns(Cursor cursor) {
+            this.cursor = cursor;
+        }
+
         @Override
         public String getString(int column) {
             return cursor.getString(column - 1);
@@ -154,7 +163,18 @@ final class AndroidSqlDriver implements SqlDriver {
         }
 
         private int index(String column) {
-            return cursor.getColumnIndexOrThrow(column);
+            Map<String, Integer> map = indexes;
+            if (map == null) {
+                String[] names = cursor.getColumnNames();
+                map = new HashMap<>(names.length * 2);
+                for (int i = 0; i < names.length; i++) {
+                    map.put(names[i], i);
+                }
+                indexes = map;
+            }
+            Integer index = map.get(column);
+            // Keep the cursor's own exception for a column the query did not select.
+            return index == null ? cursor.getColumnIndexOrThrow(column) : index;
         }
     }
 }

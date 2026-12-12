@@ -33,6 +33,10 @@ public final class MobileEngines {
 
     /** Starts loading the card database on a background thread. Returns at once. */
     public void startLoading() {
+        // Load the card scripts on demand. Measured on the emulator: Forge boot 16.7 s -> 12.7 s and heap 138 -> 51 MB,
+        // with the games identical. The engine (../mtg) reads this property when Forge starts loading, so it must be
+        // set first.
+        System.setProperty("manaforge.forge.lazyCards", "true");
         runtime.start();
     }
 

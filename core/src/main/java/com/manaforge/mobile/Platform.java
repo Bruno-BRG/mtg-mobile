@@ -5,6 +5,7 @@ import com.manaforge.mobile.store.JdbcDriver;
 import com.manaforge.mobile.store.SqlDriver;
 
 import java.io.File;
+import java.io.IOException;
 
 /** What differs between the Android app and the desktop runner. */
 public interface Platform {
@@ -15,8 +16,11 @@ public interface Platform {
     /** Forge's folder (the one that holds res/), ready to read. */
     File forgeDir();
 
-    /** The card catalog file to use the first time, before any catalog update. */
-    File bundledCatalog();
+    /**
+     * Writes the card catalog shipped with the app to this file, once, before the first start. The phone streams the
+     * APK's asset straight here instead of copying it out twice.
+     */
+    void installBundledCatalog(File target) throws IOException;
 
     LocalServer.WebRoot webRoot();
 

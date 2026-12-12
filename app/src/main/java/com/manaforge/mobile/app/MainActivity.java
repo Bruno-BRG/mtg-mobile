@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.content.Intent;
 import android.net.Uri;
@@ -27,6 +28,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.RenderProcessGoneDetail;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -43,7 +45,10 @@ public final class MainActivity extends Activity {
     private static final String VERIFIER = "verifier";
 
     private WebView web;
+    private FrameLayout root;
     private TextView splash;
+    /** The page to reload after the renderer dies and the web view is replaced. */
+    private String currentUrl;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override
@@ -59,7 +64,12 @@ public final class MainActivity extends Activity {
         }
 
         var root = new FrameLayout(this);
+        this.root = root;
         root.setBackgroundColor(Color.rgb(14, 14, 16));
+        // Remote debugging of the page is for development builds only; a release build must not leave the door open.
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
         web = newWebView();
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         splash = new TextView(this);
@@ -90,7 +100,8 @@ public final class MainActivity extends Activity {
             // Each request is taken once: a sign-in code must not be sent again when the activity comes back.
             setIntent(new Intent());
             if (web.getUrl() == null || path != null) {
-                web.loadUrl(app.url() + (path == null ? "" : path.substring(1)));
+                currentUrl = app.url() + (path == null ? "" : path.substring(1));
+                web.loadUrl(currentUrl);
             }
             splash.animate().alpha(0).setDuration(250).withEndAction(() -> splash.setVisibility(View.GONE));
         } catch (RuntimeException failure) {
@@ -192,9 +203,32 @@ public final class MainActivity extends Activity {
                 }
                 return false;
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // The renderer died (usually out of memory). A destroyed web view never draws again, so put a new one
+                // in its place and reload the page instead of leaving a black screen.
+                replaceWebView(view);
+                return true;
+            }
         });
-        WebView.setWebContentsDebuggingEnabled(true);
         return view;
+    }
+
+    /** Swaps a dead web view for a live one, under the splash, and loads the page again. */
+    private void replaceWebView(WebView dead) {
+        main.post(() -> {
+            if (dead != web) {
+                return;
+            }
+            root.removeView(dead);
+            dead.destroy();
+            web = newWebView();
+            root.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
+            if (currentUrl != null) {
+                web.loadUrl(currentUrl);
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")
