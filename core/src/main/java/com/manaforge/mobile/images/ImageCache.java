@@ -14,7 +14,6 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -30,14 +29,13 @@ import java.util.concurrent.TimeUnit;
  * and at most about ten requests a second; every download, bulk or on demand, shares one limiter.
  *
  * Bytes and files on disk are kept as running counters, filled by one scan in a background thread at startup and
- * updated on every write and eviction, so the status endpoint never walks the tree. The cache is capped (1500 MB by
- * default) and evicts the least recently read images by last-modified time.
+ * updated on every write, so the status endpoint never walks the tree. Nothing is ever evicted: a player who downloads
+ * every card keeps every card, across restarts and app updates.
  */
 public final class ImageCache {
 
     public static final Set<String> SIZES = Set.of("normal", "art_crop");
     static final String USER_AGENT = "ManaForgeMobile/0.1 (+https://github.com/manaforge)";
-    static final long DEFAULT_CAP_BYTES = 1500L * 1024 * 1024;
     private static final long MIN_GAP_NANOS = 125_000_000L;
 
     /** Fetches one image; overridable in tests so they never touch Scryfall. */
@@ -55,7 +53,6 @@ public final class ImageCache {
 
     private final File root;
     private final Catalog catalog;
-    private final long capBytes;
     private final Fetcher fetcher;
     private final ConcurrentHashMap<String, CompletableFuture<byte[]>> inflight = new ConcurrentHashMap<>();
     private final Object counterLock = new Object();
@@ -65,13 +62,12 @@ public final class ImageCache {
     private long nextSlot;
 
     public ImageCache(File root, Catalog catalog) {
-        this(root, catalog, DEFAULT_CAP_BYTES, null);
+        this(root, catalog, null);
     }
 
-    ImageCache(File root, Catalog catalog, long capBytes, Fetcher fetcher) {
+    ImageCache(File root, Catalog catalog, Fetcher fetcher) {
         this.root = root;
         this.catalog = catalog;
-        this.capBytes = capBytes;
         this.fetcher = fetcher;
         root.mkdirs();
         Thread scan = new Thread(this::initialize, "images-scan");
@@ -89,15 +85,13 @@ public final class ImageCache {
         return file(scryfallId, size).isFile();
     }
 
-    /** The image bytes from the cache, or empty when the phone does not have it. A hit is the most recent read. */
+    /** The image bytes from the cache, or empty when the phone does not have it. */
     public Optional<byte[]> cached(String scryfallId, String size) throws IOException {
         File file = file(scryfallId, size);
         if (!file.isFile()) {
             return Optional.empty();
         }
-        byte[] bytes = Files.readAllBytes(file.toPath());
-        file.setLastModified(System.currentTimeMillis());
-        return Optional.of(bytes);
+        return Optional.of(Files.readAllBytes(file.toPath()));
     }
 
     /** The image, downloading it from Scryfall first if the phone does not have it. */
@@ -221,7 +215,6 @@ public final class ImageCache {
                 counters[1]++;
             }
         }
-        evictIfNeeded();
     }
 
     /** Bytes on disk for all cached images, from the running counter: the status endpoint never scans. */
@@ -267,34 +260,6 @@ public final class ImageCache {
             }
         } finally {
             ready.countDown();
-        }
-        evictIfNeeded();
-    }
-
-    private void evictIfNeeded() {
-        synchronized (counterLock) {
-            if (counters[0] <= capBytes) {
-                return;
-            }
-            List<File> images = new ArrayList<>();
-            collect(root, images);
-            images.removeIf(file -> !file.isFile() || !file.getName().endsWith(".jpg"));
-            images.sort(Comparator.comparingLong(File::lastModified));
-            long target = Math.max(0, (long) (capBytes * 0.90));
-            long bytes = counters[0];
-            long files = counters[1];
-            for (File file : images) {
-                if (bytes <= target) {
-                    break;
-                }
-                long length = file.length();
-                if (file.delete()) {
-                    bytes -= length;
-                    files--;
-                }
-            }
-            counters[0] = Math.max(0, bytes);
-            counters[1] = Math.max(0, files);
         }
     }
 

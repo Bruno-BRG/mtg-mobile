@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The image cache's counters, single-flight downloads and disk cap. */
+/** The image cache's counters, single-flight downloads, and that it never drops an image. */
 class ImageCacheTest {
 
     @TempDir
@@ -70,7 +70,7 @@ class ImageCacheTest {
     void concurrentDownloadsOfTheSameImageShareOneFetch() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         byte[] expected = {1, 2, 3, 4};
-        ImageCache cache = new ImageCache(root(), null, ImageCache.DEFAULT_CAP_BYTES, (id, size) -> {
+        ImageCache cache = new ImageCache(root(), null, (id, size) -> {
             calls.incrementAndGet();
             try {
                 Thread.sleep(150);
@@ -101,21 +101,29 @@ class ImageCacheTest {
         assertEquals(1, calls.get(), "one id and size is downloaded once, even for concurrent callers");
     }
 
+    /**
+     * A full download (40 000 cards, several GB) must survive a restart and an app update: no size limit deletes
+     * images that were already on the phone, and downloading more never removes older ones.
+     */
     @Test
-    void theLeastRecentlyReadImageIsEvictedOverTheCap() throws Exception {
-        byte[] hundred = new byte[100];
-        ImageCache cache = new ImageCache(root(), null, 250, (id, size) -> hundred);
+    void imagesAreNeverDroppedHoweverManyThereAre() throws Exception {
+        ImageCache probe = new ImageCache(root(), null);
+        int existing = 300;
+        for (int i = 0; i < existing; i++) {
+            write(probe.file(String.format("%02x-old-%d", i % 256, i), "normal"), new byte[4096]);
+        }
+        probe.file("00-old-0", "normal").setLastModified(1_000L);
+
+        ImageCache cache = new ImageCache(root(), null, (id, size) -> new byte[4096]);
         assertTrue(cache.awaitCounters(5_000));
+        for (int i = 0; i < 50; i++) {
+            cache.download("ff-new-" + i, "art_crop");
+        }
 
-        cache.download("aa-5", "normal");
-        cache.download("bb-6", "normal");
-        cache.file("aa-5", "normal").setLastModified(1_000L);
-        cache.download("cc-7", "normal");
-
-        assertFalse(cache.has("aa-5", "normal"), "the oldest image goes first");
-        assertTrue(cache.has("bb-6", "normal"));
-        assertTrue(cache.has("cc-7", "normal"));
-        assertEquals(200, cache.bytesOnDisk());
-        assertEquals(2, cache.filesOnDisk());
+        for (int i = 0; i < existing; i++) {
+            assertTrue(cache.has(String.format("%02x-old-%d", i % 256, i), "normal"), "image " + i + " was dropped");
+        }
+        assertEquals(existing + 50, cache.filesOnDisk());
+        assertEquals((existing + 50) * 4096L, cache.bytesOnDisk());
     }
 }
