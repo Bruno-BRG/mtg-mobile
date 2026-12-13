@@ -26,6 +26,7 @@
       padding:calc(env(safe-area-inset-top,0px) + 12px) calc(env(safe-area-inset-right,0px) + 12px) calc(env(safe-area-inset-bottom,0px) + 12px) calc(env(safe-area-inset-left,0px) + 12px)}
     .mfm-panel{width:min(560px,100%);max-height:100%;overflow:auto;background:#141417;border:1px solid #3a3a41;border-radius:14px;color:#ededef;
       font:14px/1.45 'Plus Jakarta Sans',system-ui,sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+    .mfm-panel{scrollbar-width:none}.mfm-panel::-webkit-scrollbar{display:none}
     .mfm-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #2a2a2f;position:sticky;top:0;background:#141417}
     .mfm-head h2{margin:0;font:600 16px/1.2 'Cinzel',Georgia,serif;color:#ecd19c;letter-spacing:.04em}
     .mfm-x{background:none;border:0;color:#a1a1a8;font-size:22px;line-height:1;padding:4px 8px;cursor:pointer}
@@ -47,6 +48,14 @@
       width:min(620px,calc(100% - 24px));display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;
       background:#1b1812;border:1px solid #a98543;border-radius:12px;padding:10px 12px;color:#ededef;font:13px/1.35 'Plus Jakarta Sans',system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.5)}
     .mfm-banner b{color:#ecd19c}
+    @media (orientation:landscape) and (max-height:560px){
+      .mfm-panel{width:min(920px,100%)}
+      .mfm-head{padding:8px 16px}
+      .mfm-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+      .mfm-cols>.mfm-sec{border-bottom:0;border-top:1px solid #2a2a2f}
+      .mfm-cols>.mfm-sec:nth-child(odd){border-right:1px solid #2a2a2f}
+      .mfm-cols>.mfm-wide{grid-column:1/-1}
+    }
     `;
 
     const el = (tag, attrs = {}, ...children) => {
@@ -195,6 +204,7 @@
         const percent = imgs.total ? Math.round((100 * imgs.done) / imgs.total) : 0;
         const body = el('div', { class: 'mfm-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': "ManaForge on this device" },
             el('div', { class: 'mfm-head' }, el('h2', {}, 'ManaForge'), el('button', { class: 'mfm-x', type: 'button', 'aria-label': "Close", onclick: closePanel }, '×')),
+            el('div', { class: 'mfm-cols' },
             el('div', { class: 'mfm-sec' },
                 el('h3', {}, "Connection"),
                 el('div', { class: 'mfm-row' },
@@ -234,9 +244,26 @@
                         ? el('button', { class: 'mfm-btn', type: 'button', onclick: applyUpdate }, `Update to ${s.update.version}`)
                         : el('button', { class: 'mfm-btn ghost', type: 'button', disabled: !s.server_reachable, onclick: checkUpdate }, "Check for updates")),
                 s.update && s.update.message ? el('div', { class: 'mfm-muted' }, s.update.message) : null),
-            el('div', { class: 'mfm-sec mfm-muted' },
-                "ManaForge is free software (GPL-3.0) built on Forge. Card images come from Scryfall. Magic: The Gathering is a trademark of Wizards of the Coast."));
+            el('div', { class: 'mfm-sec mfm-muted mfm-wide' },
+                "ManaForge is free software (GPL-3.0) built on Forge. Card images come from Scryfall. Magic: The Gathering is a trademark of Wizards of the Coast.")));
+        // The panel is drawn again on every status poll (about once a second while images download). Keep what the
+        // person was doing in it: where they had scrolled to, the open server field and what they were typing there.
+        const before = panel.firstChild;
+        const kept = before && {
+            scroll: before.scrollTop,
+            open: before.querySelector('details')?.open,
+            server: document.getElementById('mfm-server')?.value,
+            typing: document.activeElement?.id === 'mfm-server',
+        };
         panel.replaceChildren(body);
+        if (kept) {
+            const details = body.querySelector('details');
+            if (details && kept.open) details.open = true;
+            const input = document.getElementById('mfm-server');
+            if (input && kept.server !== undefined) input.value = kept.server;
+            if (input && kept.typing) input.focus({ preventScroll: true });
+            body.scrollTop = kept.scroll;
+        }
     }
 
     // Everything the device needs to play with no connection, and one button that gets it: a sync (the account's decks
