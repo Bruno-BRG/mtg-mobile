@@ -458,6 +458,9 @@ public final class OfflineApi {
             json.put("is_bot", bot);
             json.put("bot_level", bot ? seat.botLevel() : null);
             json.put("sleeve", deck.map(Deck::sleeveStyle).orElse(bot ? "crimson" : null));
+            boolean person = "person".equals(seat.holder());
+            json.put("avatar_icon", person ? store.profile().avatarIcon() : null);
+            json.put("avatar_color", person ? store.profile().avatarColor() : null);
             out.add(json);
         }
         return out;
