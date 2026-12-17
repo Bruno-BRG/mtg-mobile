@@ -166,6 +166,36 @@ class OfflineContractTest {
         assertFalse(journal.findOpenByTable(table.code()).isPresent(), "the finished match is no longer open");
     }
 
+    @Test
+    void copyingADeckCreatesAPrivateLocalCopyWithItsCards() throws Exception {
+        store.saveCommunityDeck(new AppStore.RemoteDeck(77, "Borg", "commander", "Shared", "Borg Queen", "U",
+                "2026-12-10T00:00:00Z", List.of(
+                        new AppStore.RemoteLine("shock-1", "Shock", 2, "mainboard"),
+                        new AppStore.RemoteLine("fire-ice-1", "Fire // Ice", 1, "sideboard"))), "Alice");
+        long sourceId = store.communityDecks().get(0).id();
+
+        Reply reply = api.handle(request("POST", "/api/decks/" + sourceId + "/copy", Map.of())).orElseThrow();
+
+        assertEquals(201, reply.status());
+        JsonObject deck = JsonParser.parseString(new String(reply.body(), StandardCharsets.UTF_8))
+                .getAsJsonObject().getAsJsonObject("deck");
+        long copyId = deck.get("id").getAsLong();
+        assertEquals("Borg (copy)", deck.get("name").getAsString());
+        assertFalse(deck.get("is_public").getAsBoolean());
+        assertEquals("Shared", deck.get("description").getAsString());
+        assertTrue(store.decks().stream().anyMatch(item -> item.id() == copyId), "the copy is in the player's decks");
+        assertTrue(store.communityDecks().stream().anyMatch(item -> item.id() == sourceId),
+                "the source stays in the community");
+        assertEquals(2, store.deckCards(copyId).size());
+        assertTrue(store.deckCards(copyId).stream()
+                .anyMatch(line -> line.cardName().equals("Shock") && line.quantity() == 2));
+        assertEquals(2, store.deckCards(sourceId).size(), "the source deck is unchanged");
+
+        ApiException missing = assertThrows(ApiException.class,
+                () -> api.handle(request("POST", "/api/decks/999999/copy", Map.of())));
+        assertEquals(404, missing.status);
+    }
+
     private void writeImage(String scryfallId, String size, byte[] bytes) throws Exception {
         File file = images.file(scryfallId, size);
         Files.createDirectories(file.getParentFile().toPath());

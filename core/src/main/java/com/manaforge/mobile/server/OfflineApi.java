@@ -104,6 +104,7 @@ public final class OfflineApi {
                 ? store.communityDecks().stream().map(this::deckSummary).toList()
                 : store.decks().stream().map(this::deckSummary).toList())));
         get("/api/decks/(\\d+)", (r, m) -> Reply.ok(deckDetail(deck(m.group(1)))));
+        post("/api/decks/(\\d+)/copy", (r, m) -> copyDeck(m.group(1)));
 
         get("/api/tables", (r, m) -> Reply.ok(Map.of("tables",
                 store.openTables().stream().map(this::tableSummary).toList())));
@@ -280,6 +281,13 @@ public final class OfflineApi {
 
     private Deck deck(String id) {
         return store.deck(Long.parseLong(id)).orElseThrow(() -> ApiException.notFound("Deck not found."));
+    }
+
+    /** A private local copy, as the server's POST /api/decks/{id}/copy answers. */
+    private Reply copyDeck(String id) {
+        long sourceId = deck(id).id();
+        long copyId = store.copyDeck(sourceId);
+        return Reply.created(Map.of("deck", deckJson(store.deck(copyId).orElseThrow())));
     }
 
     private static boolean community(Deck deck) {

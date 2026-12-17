@@ -1,5 +1,7 @@
 package com.manaforge.mobile.images;
 
+import com.manaforge.mobile.store.Catalog;
+
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -41,11 +43,14 @@ public final class ImageDownloader {
         this.cache = cache;
     }
 
-    /** Ids among these still missing at least one size, the normal one the table uses and the art_crop of the covers. */
+    /**
+     * Ids among these still missing at least one size, the normal one the table uses and the art_crop of the covers.
+     * Script-only catalog rows (no Scryfall printing, so no picture) are left out.
+     */
     public LinkedHashSet<String> missing(Collection<String> scryfallIds) {
         var missing = new LinkedHashSet<String>();
         for (String id : scryfallIds) {
-            if (id == null || id.isBlank()) {
+            if (id == null || id.isBlank() || Catalog.isScriptOnly(id)) {
                 continue;
             }
             for (String size : ImageCache.SIZES) {

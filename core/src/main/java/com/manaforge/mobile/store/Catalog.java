@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -74,6 +75,23 @@ public final class Catalog implements PrintingIndex {
                 return size() > 512;
             }
         });
+    }
+
+    /**
+     * The server's catalog also holds cards Forge has a script for but Scryfall has no printing of, such as Arena's
+     * rebalanced "A-" cards and "Borg Queen, One Who Is Many": their id is made from the name (UUID v3) and they have
+     * no picture. Real Scryfall printings have random UUID v4 ids. Asking Scryfall for a script-only id only answers
+     * 404, so image counts and downloads leave these rows out.
+     */
+    public static boolean isScriptOnly(String scryfallId) {
+        if (scryfallId == null || scryfallId.length() != 36 || scryfallId.charAt(14) != '3') {
+            return false;
+        }
+        try {
+            return UUID.fromString(scryfallId).version() == 3;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     public int tokenCount() {

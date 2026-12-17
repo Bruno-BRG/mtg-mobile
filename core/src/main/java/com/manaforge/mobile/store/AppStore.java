@@ -155,6 +155,36 @@ public final class AppStore {
         return id[0];
     }
 
+    /**
+     * A private local copy of a deck the player can see (their own, a community deck or a starter), with all its
+     * lines. The phone's answer to the server's POST /api/decks/{id}/copy when it is offline.
+     */
+    public long copyDeck(long sourceId) {
+        Deck source = deck(sourceId).orElseThrow();
+        long[] id = new long[1];
+        db.transaction(() -> {
+            String now = Instant.now().toString();
+            id[0] = db.insert("INSERT INTO decks (name, format, description, commander_name, color_identity, "
+                            + "sleeve_style, playmat_style, is_public, origin, version, created_at, updated_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'local', 1, ?, ?)",
+                    copyName(source.name()), source.format(), source.description(), source.commanderName(),
+                    source.colorIdentity(), source.sleeveStyle(), source.playmatStyle(), now, now);
+            for (DeckCard card : deckCards(sourceId)) {
+                db.insert("INSERT INTO deck_cards (deck_id, scryfall_id, card_name, quantity, zone, finish) "
+                                + "VALUES (?, ?, ?, ?, ?, ?)",
+                        id[0], card.scryfallId(), card.cardName(), card.quantity(), card.zone(), card.finish());
+            }
+        });
+        return id[0];
+    }
+
+    private static String copyName(String name) {
+        String suffix = " (copy)";
+        String base = name.length() + suffix.length() <= 100 ? name
+                : name.substring(0, 100 - suffix.length()).stripTrailing();
+        return base + suffix;
+    }
+
     /** Replaces a deck's cards. The caller holds the transaction. */
     public void replaceCards(long deckId, DeckText.Lines lines, Catalog catalog) {
         db.update("DELETE FROM deck_cards WHERE deck_id = ?", deckId);

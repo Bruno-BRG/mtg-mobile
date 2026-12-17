@@ -141,6 +141,10 @@ public final class ImageCache {
     }
 
     private byte[] downloadNow(String scryfallId, String size) throws IOException {
+        if (Catalog.isScriptOnly(scryfallId)) {
+            // A script-only catalog row has no Scryfall printing; its name-made id can only answer 404.
+            throw new FileNotFoundException(scryfallId);
+        }
         acquireSlot();
         byte[] bytes = fetcher != null ? fetcher.fetch(scryfallId, size) : fetchFromScryfall(scryfallId, size);
         store(scryfallId, size, bytes);
