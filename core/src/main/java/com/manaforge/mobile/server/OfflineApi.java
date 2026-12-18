@@ -1,8 +1,11 @@
 package com.manaforge.mobile.server;
 
 import com.google.gson.JsonObject;
+import com.manaforge.engine.api.EngineCatalog;
 import com.manaforge.engine.api.EngineExceptions;
 import com.manaforge.engine.api.EngineTypes.BotLevel;
+import com.manaforge.engine.api.EngineTypes.CardRef;
+import com.manaforge.engine.api.EngineTypes.DeckLines;
 import com.manaforge.engine.api.EngineTypes.FormatReport;
 import com.manaforge.engine.api.EngineTypes.MatchRecord;
 import com.manaforge.engine.api.EngineTypes.MatchSpec;
@@ -10,6 +13,9 @@ import com.manaforge.engine.api.EngineTypes.MatchView;
 import com.manaforge.engine.api.EngineTypes.SeatSpec;
 import com.manaforge.engine.api.MatchEngine;
 import com.manaforge.engine.api.MatchJournal;
+import com.manaforge.mobile.decks.DeckListParser;
+import com.manaforge.mobile.decks.DeckPower;
+import com.manaforge.mobile.decks.DeckProfile;
 import com.manaforge.mobile.images.ImageCache;
 import com.manaforge.mobile.store.AppStore;
 import com.manaforge.mobile.store.AppStore.Deck;
@@ -23,11 +29,16 @@ import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
@@ -49,6 +60,12 @@ public final class OfflineApi {
     static final long COMMUNITY_USER_ID = 0;
     private static final Duration STREAM_POLL = Duration.ofSeconds(15);
     private static final List<String> FORMATS = List.of("casual", "commander", "standard", "modern", "pauper", "pioneer");
+    private static final Set<String> DECK_FORMATS = Set.of(
+            "commander", "brawl", "standard", "pioneer", "modern", "pauper", "casual");
+    private static final Set<String> DECK_ZONES = Set.of("mainboard", "commander", "sideboard", "maybeboard");
+    private static final Set<String> FINISHES = Set.of(
+            "standard", "foil", "gilded", "prismatic", "ghost", "nebula", "borderless");
+    private static final List<String> COLOR_ORDER = List.of("W", "U", "B", "R", "G");
     private static final Map<String, String> BOT_NAMES = Map.of(
             "easy", "Apprentice", "medium", "Duelist", "hard", "Veteran", "expert", "Master");
 
@@ -69,6 +86,14 @@ public final class OfflineApi {
     private final List<Route> routes = new ArrayList<>();
     /** Legality per deck version ("id|updated_at"), so listing decks does not re-run Forge's checks each poll. */
     private final Map<String, Map<String, Object>> legalityCache = new ConcurrentHashMap<>();
+    /** Bracket estimate per deck version ("id|updated_at"), so the deck list does not re-score every deck each poll. */
+    private final Map<String, Map<String, Object>> powerCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Map<String, Object>> eldest) {
+                    return size() > 500;
+                }
+            });
 
     /** The engine and its catalog, which may still be loading Forge's card database. */
     public interface Engines {
@@ -103,8 +128,29 @@ public final class OfflineApi {
         get("/api/decks", (r, m) -> Reply.ok(Map.of("decks", "public".equals(r.param("scope", ""))
                 ? store.communityDecks().stream().map(this::deckSummary).toList()
                 : store.decks().stream().map(this::deckSummary).toList())));
+        post("/api/decks", (r, m) -> createDeck(r));
+        post("/api/decks/import", (r, m) -> importDeck(r));
+        get("/api/decks/wizard/trending", (r, m) -> Reply.ok(List.of()));
+        get("/api/decks/wizard/commander", (r, m) -> Reply.ok(
+                OfflineWizard.commanderInfo(catalog, parseId(r.param("id", "0")))));
+        post("/api/decks/wizard/tune", (r, m) -> Reply.ok(
+                OfflineWizard.tuneCommander(catalog, engines.catalog(), engines.ready(), r.json())));
+        post("/api/decks/wizard/build", (r, m) -> Reply.ok(
+                OfflineWizard.buildCommander(catalog, engines.catalog(), engines.ready(), r.json())));
+        get("/api/decks/wizard/constructed/archetypes", (r, m) -> Reply.ok(
+                OfflineWizard.archetypes(r.param("format", "standard"))));
+        post("/api/decks/wizard/constructed/tune", (r, m) -> Reply.ok(
+                OfflineWizard.tuneConstructed(catalog, engines.catalog(), engines.ready(), r.json())));
+        post("/api/decks/wizard/constructed/build", (r, m) -> Reply.ok(
+                OfflineWizard.buildConstructed(catalog, engines.catalog(), engines.ready(), r.json())));
+        get("/api/decks/(\\d+)/profile", (r, m) -> Reply.ok(deckProfile(deck(m.group(1)))));
         get("/api/decks/(\\d+)", (r, m) -> Reply.ok(deckDetail(deck(m.group(1)))));
         post("/api/decks/(\\d+)/copy", (r, m) -> copyDeck(m.group(1)));
+        patch("/api/decks/(\\d+)", (r, m) -> updateDeck(m.group(1), r));
+        delete("/api/decks/(\\d+)", (r, m) -> deleteDeck(m.group(1)));
+        post("/api/decks/(\\d+)/cards", (r, m) -> addDeckCard(m.group(1), r));
+        patch("/api/decks/(\\d+)/cards/(\\d+)", (r, m) -> updateDeckCard(m.group(1), m.group(2), r));
+        delete("/api/decks/(\\d+)/cards/(\\d+)", (r, m) -> deleteDeckCard(m.group(1), m.group(2)));
 
         get("/api/tables", (r, m) -> Reply.ok(Map.of("tables",
                 store.openTables().stream().map(this::tableSummary).toList())));
@@ -280,7 +326,19 @@ public final class OfflineApi {
     // Decks --------------------------------------------------------------------------------------------------------
 
     private Deck deck(String id) {
-        return store.deck(Long.parseLong(id)).orElseThrow(() -> ApiException.notFound("Deck not found."));
+        try {
+            return store.deck(Long.parseLong(id)).orElseThrow(() -> ApiException.notFound("Deck not found."));
+        } catch (NumberFormatException e) {
+            throw ApiException.notFound("Deck not found.");
+        }
+    }
+
+    private static long parseId(String raw) {
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     /** A private local copy, as the server's POST /api/decks/{id}/copy answers. */
@@ -288,6 +346,513 @@ public final class OfflineApi {
         long sourceId = deck(id).id();
         long copyId = store.copyDeck(sourceId);
         return Reply.created(Map.of("deck", deckJson(store.deck(copyId).orElseThrow())));
+    }
+
+    private Reply createDeck(Request request) {
+        JsonObject body = request.json();
+        String name = requiredText(body, "name", "Give the deck a name.", 100);
+        String format = validDeckFormat(Json.string(body, "format", ""));
+        String description = description(body, "");
+        AppStore.Profile profile = store.profile();
+        long id = store.createDeck(name, format, description, profile.defaultSleeve(), profile.defaultPlaymat());
+        return Reply.created(Map.of("deck", deckJson(store.deck(id).orElseThrow())));
+    }
+
+    private Reply updateDeck(String id, Request request) {
+        Deck deck = ownedDeck(id);
+        JsonObject body = request.json();
+        String name = body.has("name") && !body.get("name").isJsonNull()
+                ? requiredText(body, "name", "This field cannot be empty.", 100) : deck.name();
+        String format = body.has("format") && !body.get("format").isJsonNull()
+                ? validDeckFormat(Json.string(body, "format", "")) : deck.format();
+        String description = body.has("description") && !body.get("description").isJsonNull()
+                ? description(body, deck.description()) : deck.description();
+        boolean isPublic = body.has("is_public") && !body.get("is_public").isJsonNull()
+                ? body.get("is_public").getAsBoolean() : deck.isPublic();
+        String sleeve = cosmetic(body, "sleeve_style", deck.sleeveStyle());
+        String playmat = cosmetic(body, "playmat_style", deck.playmatStyle());
+        if (!format.equals(deck.format())) {
+            enforceCardRules(deck.id(), format);
+        }
+        store.updateDeck(deck.id(), name, format, description, isPublic, sleeve, playmat);
+        return Reply.ok(Map.of("deck", deckJson(store.deck(deck.id()).orElseThrow())));
+    }
+
+    private Reply deleteDeck(String id) {
+        Deck deck = ownedDeck(id);
+        store.deleteDeck(deck.id());
+        return Reply.noContent();
+    }
+
+    private Deck ownedDeck(String id) {
+        Deck deck = deck(id);
+        if (community(deck)) {
+            throw new ApiException(403, "Only the owner can change this deck.");
+        }
+        return deck;
+    }
+
+    private Reply importDeck(Request request) {
+        JsonObject body = request.json();
+        String name = requiredText(body, "name", "Give the deck a name.", 100);
+        String format = validDeckFormat(Json.string(body, "format", ""));
+        String text = Json.string(body, "text", "");
+        if (text == null || text.isBlank()) {
+            throw ApiException.invalid("text", "This field cannot be empty.");
+        }
+        String listFormat = Json.string(body, "list_format", "text");
+        listFormat = listFormat == null || listFormat.isBlank() ? "text" : listFormat.strip().toLowerCase(Locale.ROOT);
+        if (!DeckListParser.LIST_FORMATS.contains(listFormat)) {
+            throw ApiException.invalid("list_format", "Choose a list format ManaForge reads.");
+        }
+        List<DeckListParser.Line> lines = DeckListParser.parse(text, listFormat);
+        if (lines.isEmpty()) {
+            throw ApiException.invalid("text", "No cards found. Check that the list matches the chosen list format.");
+        }
+        Set<String> unresolved = new LinkedHashSet<>();
+        List<ResolvedLine> resolved = new ArrayList<>();
+        for (DeckListParser.Line line : lines) {
+            Optional<Catalog.Card> card = catalog.findForImport(line.name());
+            if (card.isEmpty()) {
+                unresolved.add(line.name());
+            } else {
+                resolved.add(new ResolvedLine(line, card.get()));
+            }
+        }
+        // Card rules are checked before the deck is written, so a list that breaks them leaves nothing behind.
+        if (!"casual".equals(format) && engines.ready() && engines.catalog() != null) {
+            List<CardRef> main = new ArrayList<>();
+            List<CardRef> side = new ArrayList<>();
+            List<CardRef> commanders = new ArrayList<>();
+            for (ResolvedLine r : resolved) {
+                CardRef ref = new CardRef(r.card().name(), r.card().setCode(), r.card().collectorNumber(),
+                        r.line().quantity());
+                if ("commander".equals(r.line().zone())) {
+                    commanders.add(ref);
+                } else if ("sideboard".equals(r.line().zone())) {
+                    side.add(ref);
+                } else if ("mainboard".equals(r.line().zone())) {
+                    main.add(ref);
+                }
+            }
+            FormatReport report = engines.catalog().formatReport(format, new DeckLines(main, side, commanders));
+            if (!report.cardProblems().isEmpty()) {
+                throw new ApiException(422, "This change breaks the " + report.format() + " card rules.",
+                        Map.of("cards", report.cardProblems()), null);
+            }
+        }
+        AppStore.Profile profile = store.profile();
+        long[] deckId = new long[1];
+        int[] imported = {0};
+        store.db().transaction(() -> {
+            deckId[0] = store.createDeck(name, format, "", profile.defaultSleeve(), profile.defaultPlaymat());
+            Set<Character> colors = new LinkedHashSet<>();
+            String commander = null;
+            for (ResolvedLine r : resolved) {
+                DeckListParser.Line line = r.line();
+                Catalog.Card card = r.card();
+                store.insertDeckCard(deckId[0], card.scryfallId(), card.name(), line.quantity(), line.zone(),
+                        normalizeFinish(line.finish()));
+                imported[0] += line.quantity();
+                colors.addAll(colorsOf(card));
+                if (commander == null && "commander".equals(line.zone())) {
+                    commander = card.name();
+                }
+            }
+            store.updateIdentityAndTouch(deckId[0], orderColors(colors), commander);
+        });
+        var out = new LinkedHashMap<String, Object>();
+        out.put("deck", deckJson(store.deck(deckId[0]).orElseThrow()));
+        out.put("imported", imported[0]);
+        out.put("unresolved", List.copyOf(unresolved));
+        return Reply.created(out);
+    }
+
+    private record ResolvedLine(DeckListParser.Line line, Catalog.Card card) {}
+
+    private Reply addDeckCard(String id, Request request) {
+        Deck deck = ownedDeck(id);
+        JsonObject body = request.json();
+        String scryfallId = Json.string(body, "scryfall_id", "");
+        if (scryfallId == null || scryfallId.isBlank()) {
+            throw ApiException.invalid("scryfall_id", "This field cannot be empty.");
+        }
+        Catalog.Card card = catalog.byScryfallId(scryfallId)
+                .orElseThrow(() -> ApiException.notFound("No card with that id."));
+        Integer requestedQty = nullableInt(body, "quantity");
+        int quantity = requestedQty == null ? 1 : requestedQty;
+        if (quantity < 1 || quantity > 99) {
+            throw ApiException.invalid("quantity", "Choose a quantity from 1 to 99.");
+        }
+        String zone = Json.string(body, "zone", "mainboard");
+        zone = zone == null || zone.isBlank() ? "mainboard" : zone;
+        if (!DECK_ZONES.contains(zone)) {
+            throw ApiException.invalid("zone", "Choose a deck zone ManaForge offers.");
+        }
+        String finish = validFinish(Json.string(body, "finish", "standard"), "standard");
+        String zoneValue = zone;
+        String finishValue = finish;
+        long[] rowId = new long[1];
+        store.db().transaction(() -> {
+            Optional<DeckCard> existing = store.findCardInZone(deck.id(), card.scryfallId(), card.name(), zoneValue);
+            if (existing.isPresent()) {
+                DeckCard row = existing.get();
+                int merged = Math.max(1, Math.min(99, row.quantity() + quantity));
+                store.updateDeckCard(deck.id(), row.id(), row.scryfallId(), row.cardName(), merged, row.zone(),
+                        finishValue);
+                rowId[0] = row.id();
+            } else {
+                rowId[0] = store.insertDeckCard(deck.id(), card.scryfallId(), card.name(), quantity, zoneValue,
+                        finishValue);
+            }
+            enforceCardRules(deck.id(), deck.format());
+            syncDeckIdentity(deck.id());
+        });
+        return Reply.created(Map.of("card", deckCardJson(deck.id(), rowId[0])));
+    }
+
+    private Reply updateDeckCard(String id, String cardId, Request request) {
+        Deck deck = ownedDeck(id);
+        long rowId = parseId(cardId);
+        DeckCard row = store.deckCard(deck.id(), rowId)
+                .orElseThrow(() -> ApiException.notFound("Card not found in this deck."));
+        JsonObject body = request.json();
+        String scryfallId = row.scryfallId();
+        String cardName = row.cardName();
+        if (body.has("scryfall_id") && !body.get("scryfall_id").isJsonNull()) {
+            String wanted = Json.string(body, "scryfall_id", "");
+            if (wanted != null && !wanted.isBlank() && !wanted.equals(row.scryfallId())) {
+                Catalog.Card printing = catalog.byScryfallId(wanted)
+                        .orElseThrow(() -> ApiException.notFound("No card with that id."));
+                if (!sameCard(row.cardName(), printing.name())) {
+                    throw ApiException.invalid("scryfall_id", "Choose another printing of " + row.cardName() + ".");
+                }
+                scryfallId = printing.scryfallId();
+                cardName = printing.name();
+            }
+        }
+        Integer requestedQty = nullableInt(body, "quantity");
+        int quantity = requestedQty == null ? row.quantity() : requestedQty;
+        if (quantity < 1 || quantity > 99) {
+            throw ApiException.invalid("quantity", "Choose a quantity from 1 to 99.");
+        }
+        String zone = body.has("zone") && !body.get("zone").isJsonNull()
+                ? Json.string(body, "zone", row.zone()) : row.zone();
+        if (!DECK_ZONES.contains(zone)) {
+            throw ApiException.invalid("zone", "Choose a deck zone ManaForge offers.");
+        }
+        String finish = body.has("finish") && !body.get("finish").isJsonNull()
+                ? validFinish(Json.string(body, "finish", ""), normalizeFinish(row.finish()))
+                : normalizeFinish(row.finish());
+        String scryfallValue = scryfallId;
+        String nameValue = cardName;
+        store.db().transaction(() -> {
+            store.updateDeckCard(deck.id(), row.id(), scryfallValue, nameValue, quantity, zone, finish);
+            enforceCardRules(deck.id(), deck.format());
+            syncDeckIdentity(deck.id());
+        });
+        return Reply.ok(Map.of("card", deckCardJson(deck.id(), row.id())));
+    }
+
+    private Reply deleteDeckCard(String id, String cardId) {
+        Deck deck = ownedDeck(id);
+        long rowId = parseId(cardId);
+        DeckCard row = store.deckCard(deck.id(), rowId)
+                .orElseThrow(() -> ApiException.notFound("Card not found in this deck."));
+        store.db().transaction(() -> {
+            store.deleteDeckCard(deck.id(), row.id());
+            syncDeckIdentity(deck.id());
+        });
+        return Reply.noContent();
+    }
+
+    private DeckProfile deckProfile(Deck deck) {
+        List<DeckCard> rows = store.deckCards(deck.id());
+        Map<Long, Catalog.Card> resolved = resolveDeckCards(rows);
+        return DeckProfile.of(powerEntries(rows, resolved), deck.format());
+    }
+
+    private void enforceCardRules(long deckId, String format) {
+        if (!DECK_FORMATS.contains(format)) {
+            throw ApiException.invalid("format", "Change this deck's format before editing its cards.");
+        }
+        if ("casual".equals(format) || !engines.ready()) {
+            return;
+        }
+        EngineCatalog engineCatalog = engines.catalog();
+        if (engineCatalog == null) {
+            return;
+        }
+        List<DeckCard> rows = store.deckCards(deckId);
+        Map<Long, Catalog.Card> resolved = resolveDeckCards(rows);
+        FormatReport report = engineCatalog.formatReport(format, deckLines(rows, resolved));
+        if (!report.cardProblems().isEmpty()) {
+            throw new ApiException(422, "This change breaks the " + report.format() + " card rules.",
+                    Map.of("cards", report.cardProblems()), null);
+        }
+    }
+
+    private void syncDeckIdentity(long deckId) {
+        List<DeckCard> rows = store.deckCards(deckId);
+        Map<Long, Catalog.Card> resolved = resolveDeckCards(rows);
+        Set<Character> colors = new LinkedHashSet<>();
+        String commander = null;
+        for (DeckCard row : rows) {
+            Catalog.Card card = resolved.get(row.id());
+            if (card == null) {
+                continue;
+            }
+            colors.addAll(colorsOf(card));
+            if (commander == null && "commander".equals(row.zone())) {
+                commander = card.name();
+            }
+        }
+        store.updateIdentityAndTouch(deckId, orderColors(colors), commander);
+    }
+
+    private Map<String, Object> deckSummary(Deck deck) {
+        List<DeckCard> cards = store.deckCards(deck.id());
+        Map<Long, Catalog.Card> resolved = resolveDeckCards(cards);
+        var out = new LinkedHashMap<String, Object>();
+        out.put("deck", deckJson(deck));
+        out.put("owner_name", ownerName(deck));
+        out.put("total_cards", cards.stream().filter(card -> !"sideboard".equals(card.zone()))
+                .mapToInt(DeckCard::quantity).sum());
+        out.put("power", powerFor(deck, cards, resolved));
+        out.put("cover", cover(cards));
+        out.put("legality", legality(deck, cards));
+        out.put("value", null);
+        return out;
+    }
+
+    private Map<String, Object> deckDetail(Deck deck) {
+        List<DeckCard> cards = store.deckCards(deck.id());
+        Map<Long, Catalog.Card> resolved = resolveDeckCards(cards);
+        var lines = new ArrayList<Map<String, Object>>();
+        for (DeckCard card : cards) {
+            Catalog.Card known = resolved.get(card.id());
+            Map<String, Object> cardJson = known == null ? unknownCard(card) : cardJson(known);
+            var line = new LinkedHashMap<String, Object>();
+            line.put("id", card.id());
+            line.put("deck_id", deck.id());
+            line.put("card_id", cardJson.get("id"));
+            line.put("quantity", card.quantity());
+            line.put("zone", card.zone());
+            line.put("finish", normalizeFinish(card.finish()));
+            line.put("custom_art_seed", null);
+            line.put("card", cardJson);
+            lines.add(line);
+        }
+        var out = new LinkedHashMap<String, Object>();
+        out.put("deck", deckJson(deck));
+        out.put("cards", lines);
+        out.put("power", powerFor(deck, cards, resolved));
+        out.put("owner_name", ownerName(deck));
+        out.put("can_edit", !community(deck));
+        out.put("legality", legality(deck, cards));
+        out.put("value", null);
+        out.put("cover", cover(cards));
+        return out;
+    }
+
+    private Map<String, Object> deckCardJson(long deckId, long cardId) {
+        DeckCard card = store.deckCard(deckId, cardId)
+                .orElseThrow(() -> ApiException.notFound("Card not found in this deck."));
+        Map<Long, Catalog.Card> resolved = resolveDeckCards(List.of(card));
+        Catalog.Card known = resolved.get(card.id());
+        Map<String, Object> cardJson = known == null ? unknownCard(card) : cardJson(known);
+        var line = new LinkedHashMap<String, Object>();
+        line.put("id", card.id());
+        line.put("deck_id", deckId);
+        line.put("card_id", cardJson.get("id"));
+        line.put("quantity", card.quantity());
+        line.put("zone", card.zone());
+        line.put("finish", normalizeFinish(card.finish()));
+        line.put("custom_art_seed", null);
+        line.put("card", cardJson);
+        return line;
+    }
+
+    private Map<Long, Catalog.Card> resolveDeckCards(List<DeckCard> cards) {
+        List<String> ids = new ArrayList<>();
+        for (DeckCard card : cards) {
+            if (card.scryfallId() != null && !card.scryfallId().isBlank()) {
+                ids.add(card.scryfallId());
+            }
+        }
+        Map<String, Catalog.Card> byId = catalog.byScryfallIds(ids);
+        Map<Long, Catalog.Card> out = new HashMap<>();
+        Map<String, Optional<Catalog.Card>> byName = new HashMap<>();
+        for (DeckCard line : cards) {
+            Catalog.Card card = line.scryfallId() == null ? null : byId.get(line.scryfallId());
+            if (card == null) {
+                card = byName.computeIfAbsent(line.cardName(), catalog::byName).orElse(null);
+            }
+            if (card != null) {
+                out.put(line.id(), card);
+            }
+        }
+        return out;
+    }
+
+    private List<DeckPower.Entry> powerEntries(List<DeckCard> cards, Map<Long, Catalog.Card> resolved) {
+        List<DeckPower.Entry> entries = new ArrayList<>();
+        for (DeckCard line : cards) {
+            Catalog.Card card = resolved.get(line.id());
+            if (card == null) {
+                continue;
+            }
+            entries.add(new DeckPower.Entry(card, line.quantity(), line.zone()));
+        }
+        return entries;
+    }
+
+    private Map<String, Object> powerFor(Deck deck, List<DeckCard> cards, Map<Long, Catalog.Card> resolved) {
+        String key = deck.id() + "|" + deck.updatedAt();
+        Map<String, Object> cached = powerCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        DeckPower power = DeckPower.estimate(powerEntries(cards, resolved));
+        var out = new LinkedHashMap<String, Object>();
+        out.put("bracket", power.bracket());
+        out.put("label", power.label());
+        out.put("score", power.score());
+        out.put("game_changers", power.gameChangers());
+        out.put("combos", power.combos());
+        powerCache.put(key, out);
+        return out;
+    }
+
+    private DeckLines deckLines(List<DeckCard> rows, Map<Long, Catalog.Card> resolved) {
+        return new DeckLines(refs(rows, resolved, "mainboard"), refs(rows, resolved, "sideboard"),
+                refs(rows, resolved, "commander"));
+    }
+
+    private List<CardRef> refs(List<DeckCard> rows, Map<Long, Catalog.Card> resolved, String zone) {
+        List<CardRef> out = new ArrayList<>();
+        for (DeckCard row : rows) {
+            if (!zone.equals(row.zone())) {
+                continue;
+            }
+            Catalog.Card card = resolved.get(row.id());
+            out.add(card == null ? new CardRef(row.cardName(), "", "", row.quantity())
+                    : new CardRef(card.name(), card.setCode(), card.collectorNumber(), row.quantity()));
+        }
+        return out;
+    }
+
+    private static Set<Character> colorsOf(Catalog.Card card) {
+        Set<Character> colors = new LinkedHashSet<>();
+        String raw = card.colorIdentity() == null ? "" : card.colorIdentity().toUpperCase(Locale.ROOT);
+        for (char ch : raw.toCharArray()) {
+            if ("WUBRG".indexOf(ch) >= 0) {
+                colors.add(ch);
+            }
+        }
+        return colors;
+    }
+
+    private static String orderColors(Set<Character> colors) {
+        StringBuilder out = new StringBuilder();
+        for (String color : COLOR_ORDER) {
+            if (colors.contains(color.charAt(0))) {
+                if (out.length() > 0) {
+                    out.append(',');
+                }
+                out.append(color);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean sameCard(String currentName, String otherName) {
+        String name = currentName == null ? "" : currentName.toLowerCase(Locale.ROOT);
+        String other = otherName == null ? "" : otherName.toLowerCase(Locale.ROOT);
+        if (name.equals(other)) {
+            return true;
+        }
+        String front = name;
+        int split = front.indexOf('/');
+        if (split > 0) {
+            front = front.substring(0, split).strip();
+        }
+        return front.equals(other) || other.startsWith(front + " // ");
+    }
+
+    private static String normalizeFinish(String finish) {
+        if (finish == null || finish.isBlank() || "nonfoil".equalsIgnoreCase(finish)) {
+            return "standard";
+        }
+        return finish;
+    }
+
+    private static String validFinish(String finish, String fallback) {
+        if (finish == null || finish.isBlank()) {
+            return normalizeFinish(fallback);
+        }
+        String normalized = normalizeFinish(finish);
+        if (!FINISHES.contains(normalized)) {
+            throw ApiException.invalid("finish", "Choose a card finish ManaForge offers.");
+        }
+        return normalized;
+    }
+
+    private static String validDeckFormat(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw ApiException.invalid("format", "Choose a deck format ManaForge offers.");
+        }
+        String format = raw.strip().toLowerCase(Locale.ROOT);
+        if (!DECK_FORMATS.contains(format)) {
+            throw ApiException.invalid("format", "Choose a deck format ManaForge offers.");
+        }
+        return format;
+    }
+
+    private static String requiredText(JsonObject body, String field, String message, int max) {
+        String raw = Json.string(body, field, "");
+        if (raw == null || raw.isBlank()) {
+            throw ApiException.invalid(field, message);
+        }
+        String value = raw.strip();
+        if (value.length() > max) {
+            throw ApiException.invalid(field, "This field is too long.");
+        }
+        return value;
+    }
+
+    private static String description(JsonObject body, String fallback) {
+        String raw = Json.string(body, "description", fallback);
+        if (raw == null) {
+            raw = "";
+        }
+        if (raw.length() > 4000) {
+            throw ApiException.invalid("description", "This field is too long.");
+        }
+        return raw;
+    }
+
+    private static String cosmetic(JsonObject body, String field, String fallback) {
+        if (!body.has(field) || body.get(field).isJsonNull()) {
+            return fallback;
+        }
+        String raw = Json.string(body, field, "");
+        if (raw == null || raw.isBlank()) {
+            throw ApiException.invalid(field, "This field cannot be empty.");
+        }
+        String value = raw.strip();
+        if (value.length() > 40) {
+            throw ApiException.invalid(field, "This field is too long.");
+        }
+        return value;
+    }
+
+    private static Integer nullableInt(JsonObject body, String field) {
+        if (!body.has(field) || body.get(field).isJsonNull()) {
+            return null;
+        }
+        Long value = Json.number(body, field);
+        return value == null ? null : value.intValue();
     }
 
     private static boolean community(Deck deck) {
@@ -316,54 +881,6 @@ public final class OfflineApi {
         out.put("created_at", deck.createdAt());
         out.put("updated_at", deck.updatedAt());
         return out;
-    }
-
-    private Map<String, Object> deckSummary(Deck deck) {
-        List<DeckCard> cards = store.deckCards(deck.id());
-        var out = new LinkedHashMap<String, Object>();
-        out.put("deck", deckJson(deck));
-        out.put("owner_name", ownerName(deck));
-        out.put("total_cards", cards.stream().filter(card -> !"sideboard".equals(card.zone()))
-                .mapToInt(DeckCard::quantity).sum());
-        out.put("power", power());
-        out.put("cover", cover(cards));
-        out.put("legality", legality(deck, cards));
-        out.put("value", null);
-        return out;
-    }
-
-    private Map<String, Object> deckDetail(Deck deck) {
-        List<DeckCard> cards = store.deckCards(deck.id());
-        var lines = new ArrayList<Map<String, Object>>();
-        for (DeckCard card : cards) {
-            Map<String, Object> cardJson = card.scryfallId() == null ? unknownCard(card)
-                    : catalog.byScryfallId(card.scryfallId()).map(OfflineApi::cardJson).orElseGet(() -> unknownCard(card));
-            var line = new LinkedHashMap<String, Object>();
-            line.put("id", card.id());
-            line.put("deck_id", deck.id());
-            line.put("card_id", cardJson.get("id"));
-            line.put("quantity", card.quantity());
-            line.put("zone", card.zone());
-            line.put("finish", card.finish());
-            line.put("custom_art_seed", null);
-            line.put("card", cardJson);
-            lines.add(line);
-        }
-        var out = new LinkedHashMap<String, Object>();
-        out.put("deck", deckJson(deck));
-        out.put("cards", lines);
-        out.put("power", power());
-        out.put("owner_name", ownerName(deck));
-        out.put("can_edit", false);
-        out.put("legality", legality(deck, cards));
-        out.put("value", null);
-        out.put("cover", cover(cards));
-        return out;
-    }
-
-    /** The server rates decks with its bracket calculator; offline the phone shows a neutral rating. */
-    private static Map<String, Object> power() {
-        return Map.of("bracket", 2, "label", "Core", "score", 0, "game_changers", 0, "combos", 0);
     }
 
     private Map<String, Object> cover(List<DeckCard> cards) {
@@ -407,10 +924,14 @@ public final class OfflineApi {
         }
     }
 
-    private static List<com.manaforge.engine.api.EngineTypes.CardRef> refs(List<DeckCard> cards, String zone) {
-        return cards.stream().filter(card -> zone.equals(card.zone()))
-                .map(card -> new com.manaforge.engine.api.EngineTypes.CardRef(card.cardName(), "", "", card.quantity()))
-                .toList();
+    private static List<CardRef> refs(List<DeckCard> cards, String zone) {
+        List<CardRef> out = new ArrayList<>();
+        for (DeckCard card : cards) {
+            if (zone.equals(card.zone())) {
+                out.add(new CardRef(card.cardName(), "", "", card.quantity()));
+            }
+        }
+        return out;
     }
 
     private static boolean isBasic(String name) {

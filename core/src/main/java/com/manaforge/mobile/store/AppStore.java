@@ -185,6 +185,66 @@ public final class AppStore {
         return base + suffix;
     }
 
+    /** Creates a private deck of the player's own, the phone's answer to POST /api/decks. */
+    public long createDeck(String name, String format, String description, String sleeveStyle, String playmatStyle) {
+        String now = Instant.now().toString();
+        return db.insert("INSERT INTO decks (name, format, description, color_identity, sleeve_style, playmat_style, "
+                        + "is_public, origin, version, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?, 0, 'local', 1, ?, ?)",
+                name, format, description, sleeveStyle, playmatStyle, now, now);
+    }
+
+    /** Updates the fields of one of the player's decks and marks it changed. */
+    public void updateDeck(long id, String name, String format, String description, boolean isPublic,
+            String sleeveStyle, String playmatStyle) {
+        db.update("UPDATE decks SET name = ?, format = ?, description = ?, is_public = ?, sleeve_style = ?, "
+                        + "playmat_style = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+                name, format, description, isPublic ? 1 : 0, sleeveStyle, playmatStyle, Instant.now().toString(), id);
+    }
+
+    /** Deletes a deck and its lines. A synced deck deleted here leaves the phone. */
+    public void deleteDeck(long id) {
+        db.transaction(() -> {
+            db.update("DELETE FROM deck_cards WHERE deck_id = ?", id);
+            db.update("DELETE FROM decks WHERE id = ?", id);
+        });
+    }
+
+    public Optional<DeckCard> deckCard(long deckId, long cardId) {
+        return db.one("SELECT * FROM deck_cards WHERE id = ? AND deck_id = ?", AppStore::deckCard, cardId, deckId);
+    }
+
+    /** The line of one printing in a zone, so adding the same card merges into it, as the server does. */
+    public Optional<DeckCard> findCardInZone(long deckId, String scryfallId, String cardName, String zone) {
+        if (scryfallId != null && !scryfallId.isBlank()) {
+            return db.one("SELECT * FROM deck_cards WHERE deck_id = ? AND scryfall_id = ? AND zone = ? ORDER BY id LIMIT 1",
+                    AppStore::deckCard, deckId, scryfallId, zone);
+        }
+        return db.one("SELECT * FROM deck_cards WHERE deck_id = ? AND LOWER(card_name) = LOWER(?) AND zone = ? "
+                + "ORDER BY id LIMIT 1", AppStore::deckCard, deckId, cardName, zone);
+    }
+
+    public long insertDeckCard(long deckId, String scryfallId, String cardName, int quantity, String zone, String finish) {
+        return db.insert("INSERT INTO deck_cards (deck_id, scryfall_id, card_name, quantity, zone, finish) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)",
+                deckId, scryfallId, cardName, quantity, zone, finish);
+    }
+
+    public void updateDeckCard(long deckId, long cardId, String scryfallId, String cardName, int quantity, String zone,
+            String finish) {
+        db.update("UPDATE deck_cards SET scryfall_id = ?, card_name = ?, quantity = ?, zone = ?, finish = ? "
+                + "WHERE id = ? AND deck_id = ?", scryfallId, cardName, quantity, zone, finish, cardId, deckId);
+    }
+
+    public void deleteDeckCard(long deckId, long cardId) {
+        db.update("DELETE FROM deck_cards WHERE id = ? AND deck_id = ?", cardId, deckId);
+    }
+
+    /** Writes the deck's colours and commander and marks the deck changed. */
+    public void updateIdentityAndTouch(long deckId, String colorIdentity, String commanderName) {
+        db.update("UPDATE decks SET color_identity = ?, commander_name = ?, updated_at = ?, version = version + 1 "
+                + "WHERE id = ?", colorIdentity, commanderName, Instant.now().toString(), deckId);
+    }
+
     /** Replaces a deck's cards. The caller holds the transaction. */
     public void replaceCards(long deckId, DeckText.Lines lines, Catalog catalog) {
         db.update("DELETE FROM deck_cards WHERE deck_id = ?", deckId);

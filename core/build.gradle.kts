@@ -28,12 +28,15 @@ dependencies {
 }
 
 val starterDecks = manaforgeDir.resolve("backend/src/main/resources/starter-decks")
+val bracketList = manaforgeDir.resolve("backend/src/main/resources/bracket/two-card-wins.txt")
 val forgeDir = manaforgeDir.resolve("forge/forge-gui")
 val catalogDb = manaforgeDir.resolve("import/database.sqlite")
 
-// The starter decks of the ManaForge backend, so a phone that never connected still has decks to play.
+// The starter decks and the two-card combo list of the ManaForge backend, so the phone rates decks offline the same
+// way the server does and a phone that never connected still has decks to play.
 tasks.processResources {
     from(starterDecks) { into("starter-decks") }
+    from(bracketList) { into("bracket") }
 }
 
 tasks.test {

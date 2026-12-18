@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -167,9 +168,74 @@ public final class Catalog implements PrintingIndex {
         return db.one("SELECT " + COLUMNS + " FROM cards WHERE scryfall_id = ?", Catalog::card, scryfallId);
     }
 
+    public Optional<Card> byId(long id) {
+        return db.one("SELECT " + COLUMNS + " FROM cards WHERE id = ?", Catalog::card, id);
+    }
+
+    /** The cards with these Scryfall ids, in one query per 400 ids. */
+    public Map<String, Card> byScryfallIds(Collection<String> scryfallIds) {
+        Map<String, Card> out = new HashMap<>();
+        List<String> distinct = new ArrayList<>(new LinkedHashSet<>(scryfallIds));
+        distinct.removeIf(id -> id == null || id.isBlank());
+        for (int start = 0; start < distinct.size(); start += 400) {
+            List<String> chunk = distinct.subList(start, Math.min(start + 400, distinct.size()));
+            String placeholders = String.join(", ", Collections.nCopies(chunk.size(), "?"));
+            for (Card card : db.query("SELECT " + COLUMNS + " FROM cards WHERE scryfall_id IN (" + placeholders + ")",
+                    Catalog::card, chunk.toArray())) {
+                out.putIfAbsent(card.scryfallId(), card);
+            }
+        }
+        return out;
+    }
+
     public Optional<Card> byName(String name) {
         return db.one("SELECT " + COLUMNS + " FROM cards WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1",
                 Catalog::card, name.strip());
+    }
+
+    /**
+     * The printing to show for a card name, the way the server's CardRepository.findPlayablePrinting picks it: a
+     * played card, with an image when one has it, avoiding list-only reprints, and the oldest among those. A name with
+     * " // " or "/" matches by its front face.
+     */
+    public Optional<Card> findPlayablePrinting(String name) {
+        String lowerName = name.toLowerCase(Locale.ROOT).strip();
+        int split = lowerName.indexOf('/');
+        if (split > 0) {
+            lowerName = lowerName.substring(0, split).strip();
+        }
+        return db.one("SELECT " + COLUMNS + " FROM cards WHERE (LOWER(name) = ? OR LOWER(name) LIKE ? ESCAPE '!') "
+                        + "AND LOWER(type_line) NOT IN ('card', 'stickers', 'emblem', 'hero') "
+                        + "AND LOWER(type_line) NOT LIKE '%token%' "
+                        + "ORDER BY CASE WHEN image_normal IS NOT NULL AND image_normal <> '' THEN 0 ELSE 1 END, "
+                        + "CASE WHEN LOWER(set_code) IN ('cmb1', 'cmb2', 'mb2', 'unk', 'plst', 'sld') THEN 1 ELSE 0 END, "
+                        + "id LIMIT 1",
+                Catalog::card, lowerName, likeEscape(lowerName) + " // %");
+    }
+
+    /** The printing a deck import means by a name: its own name or the front face of a double-faced card. */
+    public Optional<Card> findForImport(String name) {
+        String lowerName = name.toLowerCase(Locale.ROOT).strip();
+        return db.one("SELECT " + COLUMNS + " FROM cards WHERE LOWER(name) = ? OR LOWER(name) LIKE ? ESCAPE '!' "
+                        + "ORDER BY CASE WHEN LOWER(type_line) IN ('card', 'stickers', 'emblem', 'hero') THEN 1 ELSE 0 END, id LIMIT 1",
+                Catalog::card, lowerName, likeEscape(lowerName) + " // %");
+    }
+
+    private static String likeEscape(String text) {
+        return text.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+    }
+
+    /**
+     * First printings of the cards matching a SQL condition over the alias c, best (rare and mythic) first. Used by
+     * the offline Wizard's catalog queries; the condition is always built by OfflineWizard, never from raw input.
+     */
+    public List<Card> queryFirstPrintings(String where, String orderBy, int limit, Object... args) {
+        String sql = "SELECT " + COLUMNS + " FROM cards c "
+                + "WHERE c.id = (SELECT MIN(fp.id) FROM cards fp WHERE fp.name = c.name)"
+                + (where == null || where.isBlank() ? "" : " AND (" + where + ")")
+                + (orderBy == null || orderBy.isBlank() ? "" : " ORDER BY " + orderBy)
+                + " LIMIT " + Math.max(1, limit);
+        return db.query(sql, Catalog::card, args);
     }
 
     /** Every printing of the card with this name, oldest row first, for the art picker. */
