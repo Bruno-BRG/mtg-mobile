@@ -10,6 +10,7 @@ import com.manaforge.engine.api.EngineTypes.SeatSpec;
 import com.manaforge.engine.api.MatchEngine;
 import com.manaforge.engine.api.PrintingIndex;
 import com.manaforge.engine.internal.MobileEngines;
+import com.manaforge.mobile.ForgeRevision;
 import com.manaforge.mobile.decks.DeckText;
 import com.manaforge.mobile.decks.StarterDecks;
 import com.manaforge.mobile.store.MemoryJournal;
@@ -84,7 +85,7 @@ public final class Bench {
     public static Report run(String forgeDir, String machine, int games, BotLevel level, Consumer<String> log) {
         long peak = 0;
         long began = System.nanoTime();
-        var engines = new MobileEngines(forgeDir, "b1eebd8c", new MemoryJournal(), NO_PRINTINGS);
+        var engines = new MobileEngines(forgeDir, ForgeRevision.current(), new MemoryJournal(), NO_PRINTINGS);
         engines.startLoading();
         if (!engines.awaitLoaded(Duration.ofMinutes(15)) || !engines.ready()) {
             throw new IllegalStateException("Forge did not load: " + engines.failure().orElse("timeout"));

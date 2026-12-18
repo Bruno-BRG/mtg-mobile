@@ -32,11 +32,28 @@ val bracketList = manaforgeDir.resolve("backend/src/main/resources/bracket/two-c
 val forgeDir = manaforgeDir.resolve("forge/forge-gui")
 val catalogDb = manaforgeDir.resolve("import/database.sqlite")
 
+// The pinned Forge commit, available at runtime through com.manaforge.mobile.ForgeRevision. Generated from
+// gradle.properties so upgrading Forge only edits that file.
+val forgeRevision: Provider<String> = providers.gradleProperty("manaforge.forgeRevision")
+
+val generateBuildInfo = tasks.register("generateBuildInfo") {
+    val revision = forgeRevision
+    val propertiesFile = layout.buildDirectory.file("generated/build-info/manaforge-build.properties")
+    inputs.property("forge.revision", revision)
+    outputs.file(propertiesFile)
+    doLast {
+        val file = propertiesFile.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText("forge.revision=${revision.get()}\n")
+    }
+}
+
 // The starter decks and the two-card combo list of the ManaForge backend, so the phone rates decks offline the same
 // way the server does and a phone that never connected still has decks to play.
 tasks.processResources {
     from(starterDecks) { into("starter-decks") }
     from(bracketList) { into("bracket") }
+    from(generateBuildInfo)
 }
 
 tasks.test {

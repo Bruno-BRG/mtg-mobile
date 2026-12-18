@@ -3,6 +3,7 @@ package com.manaforge.mobile.app;
 import android.app.Application;
 import android.util.Log;
 
+import com.manaforge.mobile.ForgeRevision;
 import com.manaforge.mobile.MobileApp;
 
 import java.util.concurrent.CompletableFuture;
@@ -15,7 +16,6 @@ import java.util.concurrent.CompletableFuture;
 public final class ManaForgeApplication extends Application {
 
     static final String TAG = "ManaForge";
-    private static final String FORGE_REVISION = "b1eebd8c";
 
     private final CompletableFuture<MobileApp> app = new CompletableFuture<>();
     private volatile String stage = "Starting…";
@@ -28,7 +28,7 @@ public final class ManaForgeApplication extends Application {
                 long began = System.nanoTime();
                 var forgeDir = ForgeAssets.ensure(this, message -> stage = message);
                 stage = "Opening your decks…";
-                var started = new MobileApp(new AndroidPlatform(this, forgeDir), FORGE_REVISION);
+                var started = new MobileApp(new AndroidPlatform(this, forgeDir), ForgeRevision.current());
                 Log.i(TAG, "Ready on " + started.url() + " in " + (System.nanoTime() - began) / 1_000_000 + " ms");
                 app.complete(started);
             } catch (Throwable failure) {

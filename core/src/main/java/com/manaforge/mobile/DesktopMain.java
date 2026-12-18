@@ -77,7 +77,7 @@ public final class DesktopMain {
         File web = new File(args.length > 1 ? args[1] : "../mtg/dist");
         File forge = new File(System.getProperty("manaforge.forge.dir", "../mtg/forge/forge-gui"));
         File catalog = new File(System.getProperty("manaforge.catalog", "../mtg/import/database.sqlite"));
-        MobileApp app = new MobileApp(platform(data, forge, catalog, web), "b1eebd8c");
+        MobileApp app = new MobileApp(platform(data, forge, catalog, web), ForgeRevision.current());
         if (args.length > 2) {
             app.setServerUrl(args[2]);
         }
