@@ -12,7 +12,8 @@ import java.util.List;
 /**
  * Brings the phone's card catalog up to the server's (GET /api/mobile/catalog). The server adds printings as Scryfall
  * publishes them and never changes their ids, so the phone keeps the last id it has read and asks only for what came
- * after it. The first run reads the whole catalog in pages and adds the printings the bundled catalog lacks.
+ * after it. The first run starts where the bundled catalog ends (Catalog.bundledServerAfter); a bundled catalog without
+ * that mark is compared with the server's whole catalog, page by page.
  */
 public final class CatalogUpdater {
 
@@ -31,7 +32,7 @@ public final class CatalogUpdater {
 
     /** Reads every page past the last id read before. Answers how many printings the phone gained. */
     public int update() throws IOException {
-        long after = store.setting(AFTER).map(Long::parseLong).orElse(0L);
+        long after = store.setting(AFTER).map(Long::parseLong).orElseGet(catalog::bundledServerAfter);
         int added = 0;
         while (true) {
             JsonObject page = remote.getJson("/api/mobile/catalog?after=" + after + "&limit=" + PAGE).getAsJsonObject();

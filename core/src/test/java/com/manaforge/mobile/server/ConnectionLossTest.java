@@ -110,15 +110,68 @@ class ConnectionLossTest {
         }
     }
 
+    /** Back from the browser the phone may think it is offline: sign-in still finishes, or says why on its page. */
+    @Test
+    void finishesGoogleSignInWhateverTheModeSays() throws Exception {
+        server = fakeServer();
+        int port = server.getAddress().getPort();
+        try (MobileApp app = new MobileApp(DesktopMain.platform(data.toFile(), FORGE, CATALOG, data.toFile()), "test")) {
+            app.setServerUrl("http://127.0.0.1:" + port);
+            app.connectionLost();
+            HttpResponse<String> done = page(app.url(), "/api/auth/mobile/finish?code=good&verifier=v");
+            assertEquals(302, done.statusCode());
+            assertEquals("/", done.headers().firstValue("location").orElseThrow());
+            assertTrue(done.headers().allValues("set-cookie").toString().contains("JSESSIONID=signed-in"));
+            assertTrue(app.online().isPresent(), "the server answered, so the phone is online");
+
+            // The server is not there at first and comes back while the phone is still trying.
+            server.stop(0);
+            var back = new Thread(() -> {
+                try {
+                    Thread.sleep(2_500);
+                    server = fakeServer(port);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            back.start();
+            done = page(app.url(), "/api/auth/mobile/finish?code=good&verifier=v");
+            back.join();
+            assertEquals("/", done.headers().firstValue("location").orElseThrow());
+
+            // It never comes back: the sign-in page, with its message.
+            server.stop(0);
+            server = null;
+            done = page(app.url(), "/api/auth/mobile/finish?code=good&verifier=v");
+            assertEquals(302, done.statusCode());
+            assertEquals("/login?error=google_failed", done.headers().firstValue("location").orElseThrow());
+        }
+    }
+
+    private HttpResponse<String> page(String base, String path) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create(base + path.substring(1))).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     // The ManaForge server, as far as sync and the proxy need it.
 
     private static HttpServer fakeServer() throws IOException {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        return fakeServer(0);
+    }
+
+    private static HttpServer fakeServer(int port) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
             String query = exchange.getRequestURI().getQuery();
             switch (path) {
                 case "/api/health" -> send(exchange, 200, "{\"status\":\"ok\"}");
+                case "/api/auth/mobile/finish" -> {
+                    exchange.getResponseHeaders().set("Location", "/");
+                    exchange.getResponseHeaders().add("Set-Cookie", "JSESSIONID=signed-in; Path=/; Secure; HttpOnly");
+                    exchange.sendResponseHeaders(302, -1);
+                    exchange.close();
+                }
                 case "/api/auth/me" -> send(exchange, 200, "{\"user\":{\"id\":5,\"name\":\"Bruno\"}}");
                 case "/api/decks" -> send(exchange, 200, "public".equals(query == null ? "" : query.replace("scope=", ""))
                         ? "{\"decks\":[" + summary(10, "Account Deck", "Bruno") + "," + summary(20, "Alice's Elves", "Alice") + "]}"

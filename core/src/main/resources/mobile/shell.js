@@ -47,9 +47,15 @@
     .mfm-banner{position:fixed;z-index:2147483001;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 8px);
       width:min(620px,calc(100% - 24px));display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;
       background:#1b1812;border:1px solid #a98543;border-radius:12px;padding:10px 12px;color:#ededef;font:13px/1.35 'Plus Jakarta Sans',system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+    /* Off the table the top belongs to the page's navigation, so the banner sits at the bottom, beside the chip, and
+       the page gets that much more room to scroll. On a table the bottom is the player's hand: there it stays on top. */
+    .mfm-banner[data-place="bottom"]{top:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 8px);left:auto;transform:none;
+      right:calc(env(safe-area-inset-right,0px) + 12px);width:min(620px,calc(100% - 172px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px)))}
     .mfm-banner b{color:#ecd19c}
     @media (orientation:landscape) and (max-height:560px){
       .mfm-panel{width:min(920px,100%)}
+      .mfm-banner[data-place="bottom"]{flex-wrap:nowrap;padding:6px 8px 6px 12px}
+      .mfm-banner[data-place="bottom"] .mfm-row{flex-wrap:nowrap;flex:none}
       .mfm-head{padding:8px 16px}
       .mfm-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
       .mfm-cols>.mfm-sec{border-bottom:0;border-top:1px solid #2a2a2f}
@@ -181,7 +187,11 @@
         }
         if (banner) banner.remove();
         banner = next;
-        if (banner) document.body.append(banner);
+        if (banner) {
+            banner.dataset.place = onTable() ? 'top' : 'bottom';
+            document.body.append(banner);
+        }
+        document.body.style.paddingBottom = banner && !onTable() ? `${banner.offsetHeight + 16}px` : '';
     }
 
     function openPanel() {

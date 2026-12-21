@@ -90,6 +90,18 @@ class CatalogUpdaterTest {
         assertEquals(List.of("after=9&limit=2000"), asked, "the next sync starts after the last id it read");
     }
 
+    @Test
+    void aNewInstallStartsWhereTheBundledCatalogEnds() throws Exception {
+        catalogDb.script("CREATE TABLE catalog_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);\n"
+                + "INSERT INTO catalog_meta VALUES ('server_after', '9');\n");
+        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        CatalogUpdater updater = new CatalogUpdater(new Catalog(catalogDb), new AppStore(appDb),
+                new RemoteClient(() -> base, () -> null));
+
+        assertEquals(0, updater.update());
+        assertEquals(List.of("after=9&limit=2000"), asked, "the bundled printings are not read again");
+    }
+
     private static String card(long id, String scryfallId, String name) {
         return "{\"id\":" + id + ",\"scryfall_id\":\"" + scryfallId + "\",\"name\":\"" + name
                 + "\",\"mana_cost\":\"{4}{R}{R}\",\"cmc\":6,\"type_line\":\"Creature — Dragon\",\"oracle_text\":\"Flying\","

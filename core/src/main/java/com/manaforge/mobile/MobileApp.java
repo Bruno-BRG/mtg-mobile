@@ -172,6 +172,18 @@ public final class MobileApp implements AutoCloseable {
             }
 
             @Override
+            public RemoteProxy server() {
+                return proxy;
+            }
+
+            @Override
+            public void reached() {
+                reachable = true;
+                online = "auto".equals(preferredMode());
+                checkSoon();
+            }
+
+            @Override
             public String serverUrl() {
                 return MobileApp.this.serverUrl();
             }
