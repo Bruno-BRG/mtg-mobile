@@ -29,11 +29,21 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
+    // Release signing comes from ~/.gradle/gradle.properties (outside the repo), never from the debug key.
+    signingConfigs {
+        create("release") {
+            providers.gradleProperty("manaforge.release.keystore").orNull?.let { storeFile = file(it) }
+            storePassword = providers.gradleProperty("manaforge.release.storePassword").orNull
+            keyAlias = providers.gradleProperty("manaforge.release.keyAlias").orNull
+            keyPassword = providers.gradleProperty("manaforge.release.keyPassword").orNull
+        }
+    }
+
     buildTypes {
         release {
             // R8 rules for Forge come later (PLAN.md, phase 7). Until then the release build is not minified.
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
