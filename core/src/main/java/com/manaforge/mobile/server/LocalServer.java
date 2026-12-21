@@ -44,11 +44,23 @@ public final class LocalServer extends NanoHTTPD {
         /** A request to the server could not connect; the phone answers from now on. */
         void lost();
 
+        /** The proxy to the server whatever the mode says, for a request only the server can answer. */
+        RemoteProxy server();
+
+        /** The server answered a request made while the phone thought it was offline. */
+        void reached();
+
         /** The ManaForge server's address, which links meant for other people (table invites) point at. */
         default String serverUrl() {
             return null;
         }
     }
+
+    /** The end of Google sign-in, opened as a page when the browser hands the app its one-time code. */
+    private static final String SIGN_IN_FINISH = "/api/auth/mobile/finish";
+    /** Coming back from the browser, the phone's connection may take a moment; the code itself lasts two minutes. */
+    private static final int SIGN_IN_TRIES = 8;
+    private static final long SIGN_IN_RETRY_MS = 1_000;
 
     private static final Pattern TABLE_PATH = Pattern.compile("^/api/tables/([A-Z0-9]+)(/.*)?$");
 
@@ -127,6 +139,9 @@ public final class LocalServer extends NanoHTTPD {
         if (path.startsWith("/api/mobile/")) {
             return mobile.handle(request).orElseThrow(() -> ApiException.notFound("Unknown route."));
         }
+        if (path.equals(SIGN_IN_FINISH) && "GET".equals(request.method())) {
+            return finishSignIn(request, session.getQueryParameterString());
+        }
         Optional<RemoteProxy> online = mode.online();
         // Card images are served from the phone's cache in both modes; online the cache fills from Scryfall. The
         // by-name image route is the server's own (it resolves the name in its catalog), so online it is proxied.
@@ -147,6 +162,38 @@ public final class LocalServer extends NanoHTTPD {
             }
         }
         return offline.handle(request).orElseThrow(ApiException::needsServer);
+    }
+
+    /**
+     * Only the server can finish a sign-in, and the web view shows the answer as a page. So this always asks the
+     * server, even while the phone thinks it is offline (it often does right after the browser gives the screen
+     * back), and a failure lands on the sign-in page with its message, never on a bare JSON error.
+     */
+    private Reply finishSignIn(Request request, String query) {
+        for (int attempt = 1; attempt <= SIGN_IN_TRIES; attempt++) {
+            try {
+                Reply reply = mode.server().forward(request, query);
+                mode.reached();
+                return reply.status() < 400 ? reply : signInFailed();
+            } catch (ConnectException | UnknownHostException | NoRouteToHostException e) {
+                // The request never left the phone, so the one-time code is still good.
+                try {
+                    Thread.sleep(SIGN_IN_RETRY_MS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return signInFailed();
+                }
+            } catch (IOException e) {
+                // The server may have used the code already; asking again could not succeed.
+                return signInFailed();
+            }
+        }
+        return signInFailed();
+    }
+
+    private static Reply signInFailed() {
+        return new Reply(302, "text/plain", new byte[0], null, new LinkedHashMap<>())
+                .header("Location", "/login?error=google_failed");
     }
 
     /** A table made on the phone is always played on the phone, online or not. */

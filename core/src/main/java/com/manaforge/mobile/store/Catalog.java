@@ -160,6 +160,18 @@ public final class Catalog implements PrintingIndex {
         version.incrementAndGet();
     }
 
+    /**
+     * The server's last catalog id this catalog already holds, written by tools/fill-catalog.mjs when it was built
+     * for the APK: 0 for a catalog without the mark. A new install then asks only for what came after it, instead of
+     * reading the whole catalog again while the player waits.
+     */
+    public long bundledServerAfter() {
+        boolean marked = db.one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'catalog_meta'",
+                row -> row.getInt(1)).isPresent();
+        return !marked ? 0 : db.one("SELECT value FROM catalog_meta WHERE name = 'server_after'",
+                row -> Long.parseLong(row.getString(1))).orElse(0L);
+    }
+
     public int size() {
         return db.one("SELECT COUNT(*) FROM cards", row -> row.getInt(1)).orElse(0);
     }
