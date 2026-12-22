@@ -17,6 +17,7 @@ import com.manaforge.mobile.sync.CatalogUpdater;
 import com.manaforge.mobile.sync.RemoteClient;
 import com.manaforge.mobile.sync.SyncService;
 import com.manaforge.mobile.sync.TokenUpdater;
+import com.manaforge.mobile.sync.TranslationUpdater;
 import com.manaforge.mobile.sync.UpdateChecker;
 
 import java.io.File;
@@ -108,12 +109,14 @@ public final class MobileApp implements AutoCloseable {
         engines.startLoading();
 
         imageCache = new ImageCache(new File(data, "images"), catalog);
-        images = new ImageDownloader(imageCache);
+        images = new ImageDownloader(imageCache,
+                () -> catalog.translatedPrintings(store.setting(OfflineApi.CARD_LANGUAGE).orElse("")));
 
         proxy = new RemoteProxy(serverUrl());
         remote = new RemoteClient(this::serverUrl, () -> proxy.sessionCookie());
         updates = new UpdateChecker(remote, platform.appVersionCode());
-        sync = new SyncService(store, remote, updates, new CatalogUpdater(catalog, store, remote));
+        sync = new SyncService(store, remote, updates, new CatalogUpdater(catalog, store, remote),
+                new TranslationUpdater(catalog, store, remote));
         sessionCookie = store.setting("session.cookie").orElse(null);
         if (sessionCookie != null) {
             proxy.rememberCookie(sessionCookie);

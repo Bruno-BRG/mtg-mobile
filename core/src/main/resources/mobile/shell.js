@@ -64,6 +64,89 @@
     }
     `;
 
+    // The page's language (resources/js/lib/i18n.ts in mtg): the one chosen in it, or else the browser's.
+    const portuguese = (localStorage.getItem('manaforge.language') || navigator.language).toLowerCase().startsWith('pt');
+    const PT = {
+        "Syncing…": "Sincronizando…",
+        "Images {done}/{total}": "Imagens {done}/{total}",
+        "No connection: playing offline. Your decks, the card search and the bots work on this device.": "Sem conexão: jogando offline. Seus decks, a busca de cards, o draft e os bots funcionam neste aparelho.",
+        "Back online: tables, decks and cards come from the server again.": "De volta online: mesas, decks e cards vêm do servidor de novo.",
+        "{player}'s device: version {version} is available. Update now?": "Aparelho de {player}: a versão {version} está disponível. Atualizar agora?",
+        "Later": "Depois",
+        "Update": "Atualizar",
+        "Download": "Baixar",
+        "Your decks have {count} cards without images (about {size}). Download them now?": "Seus decks têm {count} cards sem imagem (cerca de {size}). Baixar agora?",
+        "ManaForge on this device": "ManaForge neste aparelho",
+        "Close": "Fechar",
+        "Connection": "Conexão",
+        "Playing online": "Jogando online",
+        "Playing offline, against the bots on this device": "Jogando offline, contra os bots deste aparelho",
+        "Mode": "Modo",
+        "Automatic": "Automático",
+        "Always offline": "Sempre offline",
+        "Server reachable: {url}": "Servidor acessível: {url}",
+        "Server not reachable ({url})": "Servidor inacessível ({url})",
+        "Change server": "Trocar servidor",
+        "Save": "Salvar",
+        "Sync": "Sincronização",
+        "Sync now": "Sincronizar agora",
+        "Last: {when}": "Última: {when}",
+        "never": "nunca",
+        "Card images": "Imagens dos cards",
+        "{decks} missing from your decks · {tokens} tokens missing · {size} on this device": "{decks} faltando nos seus decks · {tokens} fichas faltando · {size} neste aparelho",
+        "{done} of {total} images ({percent}%) · {size} downloaded": "{done} de {total} imagens ({percent}%) · {size} baixados",
+        "{count} failed": "{count} falharam",
+        "Pause": "Pausar",
+        "Resume": "Continuar",
+        "Download for my decks": "Baixar os dos meus decks",
+        "Tokens (~{size})": "Fichas (~{size})",
+        "Download all (~{size})": "Baixar todos (~{size})",
+        "Version": "Versão",
+        "{count} printings": "{count} impressões",
+        "engine ready ({seconds} s)": "motor pronto ({seconds} s)",
+        "engine loading…": "motor carregando…",
+        "Update to {version}": "Atualizar para {version}",
+        "Check for updates": "Procurar atualização",
+        "ManaForge is free software (GPL-3.0) built on Forge. Card images come from Scryfall. Magic: The Gathering is a trademark of Wizards of the Coast.": "ManaForge é software livre (GPL-3.0) feito sobre o Forge. As imagens dos cards vêm do Scryfall. Magic: The Gathering é marca da Wizards of the Coast.",
+        "No decks on this device yet.": "Nenhum deck neste aparelho ainda.",
+        "Ready: every card has its image.": "Pronto: todos os cards têm imagem.",
+        "Ready: every deck and token has its images.": "Pronto: todos os decks e fichas têm imagem.",
+        "Every card: {count} images missing (about {size}).": "Todos os cards: faltam {count} imagens (cerca de {size}).",
+        "Decks and tokens: {count} images missing (about {size}).": "Decks e fichas: faltam {count} imagens (cerca de {size}).",
+        "Offline play": "Jogo offline",
+        "On this device: {decks} of your decks · {community} community decks for the bots · {cards} cards to search": "Neste aparelho: {decks} decks seus · {community} decks da comunidade para os bots · {cards} cards para buscar",
+        "Sign in once while online to bring your decks and the community decks to this device.": "Entre na conta uma vez, online, para trazer seus decks e os da comunidade para este aparelho.",
+        "Syncing your decks and the community decks…": "Sincronizando seus decks e os da comunidade…",
+        "What to download": "O que baixar",
+        "Decks and tokens": "Decks e fichas",
+        "Every card (~{size})": "Todos os cards (~{size})",
+        "Getting ready…": "Preparando…",
+        "Get ready to play offline": "Preparar para jogar offline",
+        "Needs a connection.": "Precisa de conexão.",
+    };
+    const t = (text, values = {}) =>
+        ((portuguese && PT[text]) || text).replace(/\{(\w+)\}/g, (whole, name) => (name in values ? values[name] : whole));
+
+    // What the last sync did comes from the app in English, in a few fixed phrases.
+    const SUMMARY_PT = [
+        [/sign in online to sync your decks/, "entre na conta para sincronizar seus decks"],
+        [/(\d+) decks? in the account/, "$1 decks na conta"],
+        [/(\d+) community decks?/, "$1 decks da comunidade"],
+        [/\((\d+) downloaded\)/, "($1 baixados)"],
+        [/catalog up to date/, "catálogo em dia"],
+        [/(\d+) new cards? in the catalog/, "$1 cards novos no catálogo"],
+        [/(\d+) in conflict \(the device's copy was kept\)/, "$1 em conflito (a cópia do aparelho foi mantida)"],
+        [/(\d+) could not be read/, "$1 não puderam ser lidos"],
+        [/(\d+) new\b/, "$1 novos"],
+        [/(\d+) updated/, "$1 atualizados"],
+        [/(\d+) removed/, "$1 removidos"],
+        [/catalog not updated/, "catálogo não atualizado"],
+        [/card translations not updated/, "traduções dos cards não atualizadas"],
+        [/update (\S+) available/, "atualização $1 disponível"],
+        [/no update information/, "sem informação de atualização"],
+    ];
+    const summary = (text) => (portuguese ? SUMMARY_PT.reduce((out, [from, to]) => out.replace(from, to), text) : text);
+
     const el = (tag, attrs = {}, ...children) => {
         const node = document.createElement(tag);
         for (const [key, value] of Object.entries(attrs)) {
@@ -91,7 +174,10 @@
     };
 
     const mb = (bytes) => (bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0) + ' MB';
-    const when = (iso) => (iso ? new Date(iso).toLocaleString() : "never");
+    const when = (iso) => (iso ? new Date(iso).toLocaleString(portuguese ? 'pt-BR' : undefined) : t('never'));
+    const downloaded = (imgs, percent) =>
+        t('{done} of {total} images ({percent}%) · {size} downloaded', { done: imgs.done, total: imgs.total, percent, size: mb(imgs.bytes) })
+        + (imgs.failed ? ' · ' + t('{count} failed', { count: imgs.failed }) : '');
     const dismissed = () => JSON.parse(localStorage.getItem(DISMISS_KEY) || '{}');
     const dismiss = (key) => localStorage.setItem(DISMISS_KEY, JSON.stringify({ ...dismissed(), [key]: Date.now() }));
 
@@ -132,15 +218,19 @@
     }
 
     // The page holds what the last mode answered (the server's decks, or the phone's). When the mode flips, it is
-    // loaded again from whoever answers now. A table made on the phone is answered here in both modes, so it stays.
+    // loaded again from whoever answers now. A table or a draft made on the phone is answered here in both modes, so it
+    // stays.
     function followMode(next) {
         const before = sessionStorage.getItem(MODE_KEY);
         sessionStorage.setItem(MODE_KEY, next.mode);
         if (!before || before === next.mode) return false;
         const table = location.pathname.match(/^\/tables\/([^/]+)/);
         if (table && next.local_tables.includes(table[1])) return false;
+        const draft = location.pathname.match(/^\/drafts\/([^/]+)/);
+        if (draft && next.local_drafts.includes(draft[1])) return false;
         sessionStorage.setItem(NOTICE_KEY, next.mode);
         if (table) location.assign('/');
+        else if (draft) location.assign('/drafts');
         else location.reload();
         return true;
     }
@@ -151,7 +241,7 @@
         const busy = imgs.state === 'running' || status.sync.running;
         dot.dataset.s = busy ? 'busy' : status.mode;
         label.textContent = busy
-            ? imgs.state === 'running' ? `Images ${imgs.done}/${imgs.total}` : "Syncing…"
+            ? imgs.state === 'running' ? t('Images {done}/{total}', { done: imgs.done, total: imgs.total }) : t('Syncing…')
             : status.mode === 'online' ? "Online" : "Offline";
         chip.dataset.compact = onTable() && !busy ? '1' : '0';
         bar.firstChild.style.width = imgs.state === 'running' && imgs.total ? `${(100 * imgs.done) / imgs.total}%` : '0';
@@ -168,22 +258,22 @@
             const clear = () => { clearTimeout(noticeTimer); noticeTimer = 0; sessionStorage.removeItem(NOTICE_KEY); renderBanner(); };
             next = el('div', { class: 'mfm-banner', role: 'status' },
                 el('span', {}, notice === 'offline'
-                    ? "No connection: playing offline. Your decks, the card search and the bots work on this device."
-                    : "Back online: tables, decks and cards come from the server again."),
+                    ? t('No connection: playing offline. Your decks, the card search and the bots work on this device.')
+                    : t('Back online: tables, decks and cards come from the server again.')),
                 el('span', { class: 'mfm-row' }, el('button', { class: 'mfm-btn', type: 'button', onclick: clear }, "OK")));
             if (!noticeTimer) noticeTimer = setTimeout(clear, 8000);
         } else if (update && update.available && !seen['update-' + update.version]) {
             next = el('div', { class: 'mfm-banner', role: 'status' },
-                el('span', {}, `${status.player}'s device: version `, el("b", {}, update.version), " is available. Update now?"),
+                el('span', {}, t("{player}'s device: version {version} is available. Update now?", { player: status.player, version: update.version })),
                 el('span', { class: 'mfm-row' },
-                    el('button', { class: 'mfm-btn ghost', type: 'button', onclick: () => { dismiss('update-' + update.version); renderBanner(); } }, "Later"),
-                    el('button', { class: 'mfm-btn', type: 'button', onclick: applyUpdate }, "Update")));
+                    el('button', { class: 'mfm-btn ghost', type: 'button', onclick: () => { dismiss('update-' + update.version); renderBanner(); } }, t('Later')),
+                    el('button', { class: 'mfm-btn', type: 'button', onclick: applyUpdate }, t('Update'))));
         } else if (status.images.missing_decks > 0 && status.images.progress.state !== 'running' && !seen['images-first'] && !onTable()) {
             next = el('div', { class: 'mfm-banner', role: 'status' },
-                el('span', {}, "Your decks have ", el("b", {}, status.images.missing_decks), ` cards without images (about ${mb(status.images.missing_decks * status.images.average_bytes)}). Download them now?`),
+                el('span', {}, t('Your decks have {count} cards without images (about {size}). Download them now?', { count: status.images.missing_decks, size: mb(status.images.missing_decks * status.images.average_bytes) })),
                 el('span', { class: 'mfm-row' },
-                    el('button', { class: 'mfm-btn ghost', type: 'button', onclick: () => { dismiss('images-first'); renderBanner(); } }, "Later"),
-                    el('button', { class: 'mfm-btn', type: 'button', onclick: () => { dismiss('images-first'); downloadImages('decks'); } }, "Download")));
+                    el('button', { class: 'mfm-btn ghost', type: 'button', onclick: () => { dismiss('images-first'); renderBanner(); } }, t('Later')),
+                    el('button', { class: 'mfm-btn', type: 'button', onclick: () => { dismiss('images-first'); downloadImages('decks'); } }, t('Download'))));
         }
         if (banner) banner.remove();
         banner = next;
@@ -212,50 +302,51 @@
         const imgs = s.images.progress;
         const running = imgs.state === 'running';
         const percent = imgs.total ? Math.round((100 * imgs.done) / imgs.total) : 0;
-        const body = el('div', { class: 'mfm-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': "ManaForge on this device" },
-            el('div', { class: 'mfm-head' }, el('h2', {}, 'ManaForge'), el('button', { class: 'mfm-x', type: 'button', 'aria-label': "Close", onclick: closePanel }, '×')),
+        const body = el('div', { class: 'mfm-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('ManaForge on this device') },
+            el('div', { class: 'mfm-head' }, el('h2', {}, 'ManaForge'), el('button', { class: 'mfm-x', type: 'button', 'aria-label': t('Close'), onclick: closePanel }, '×')),
             el('div', { class: 'mfm-cols' },
             el('div', { class: 'mfm-sec' },
-                el('h3', {}, "Connection"),
+                el('h3', {}, t('Connection')),
                 el('div', { class: 'mfm-row' },
-                    el('span', {}, s.mode === 'online' ? "Playing online" : "Playing offline, against the bots on this device"),
-                    el('span', { class: 'mfm-seg', role: 'group', 'aria-label': "Mode" },
-                        el('button', { type: 'button', 'aria-pressed': String(s.preferred === 'auto'), onclick: () => setMode('auto') }, "Automatic"),
-                        el('button', { type: 'button', 'aria-pressed': String(s.preferred === 'offline'), onclick: () => setMode('offline') }, "Always offline"))),
-                el('div', { class: 'mfm-muted' }, s.server_reachable ? `Server reachable: ${s.server_url}` : `Server not reachable (${s.server_url})`),
-                el('details', {}, el('summary', { class: 'mfm-muted' }, "Change server"),
+                    el('span', {}, s.mode === 'online' ? t('Playing online') : t('Playing offline, against the bots on this device')),
+                    el('span', { class: 'mfm-seg', role: 'group', 'aria-label': t('Mode') },
+                        el('button', { type: 'button', 'aria-pressed': String(s.preferred === 'auto'), onclick: () => setMode('auto') }, t('Automatic')),
+                        el('button', { type: 'button', 'aria-pressed': String(s.preferred === 'offline'), onclick: () => setMode('offline') }, t('Always offline')))),
+                el('div', { class: 'mfm-muted' }, s.server_reachable ? t('Server reachable: {url}', { url: s.server_url }) : t('Server not reachable ({url})', { url: s.server_url })),
+                el('details', {}, el('summary', { class: 'mfm-muted' }, t('Change server')),
                     el('input', { class: 'mfm-input', id: 'mfm-server', value: s.server_url, inputmode: 'url', autocomplete: 'off' }),
-                    el('div', { class: 'mfm-row', style: 'margin-top:8px' }, el('button', { class: 'mfm-btn ghost', type: 'button', onclick: saveServer }, "Save")))),
+                    el('div', { class: 'mfm-row', style: 'margin-top:8px' }, el('button', { class: 'mfm-btn ghost', type: 'button', onclick: saveServer }, t('Save'))))),
             offlineSection(s),
             el('div', { class: 'mfm-sec' },
-                el('h3', {}, "Sync"),
+                el('h3', {}, t('Sync')),
                 el('div', { class: 'mfm-row' },
-                    el('span', { class: 'mfm-muted' }, `Last: ${when(s.sync.last_at)}${s.sync.last_summary ? ' · ' + s.sync.last_summary : ''}`),
-                    el('button', { class: 'mfm-btn ghost', type: 'button', disabled: s.sync.running || !s.server_reachable, onclick: syncNow }, s.sync.running ? "Syncing…" : "Sync now")),
+                    el('span', { class: 'mfm-muted' }, t('Last: {when}', { when: when(s.sync.last_at) }) + (s.sync.last_summary ? ' · ' + summary(s.sync.last_summary) : '')),
+                    el('button', { class: 'mfm-btn ghost', type: 'button', disabled: s.sync.running || !s.server_reachable, onclick: syncNow }, s.sync.running ? t('Syncing…') : t('Sync now'))),
                 s.sync.last_error ? el('div', { class: 'mfm-muted', style: 'color:#e58a7a' }, s.sync.last_error) : null),
             el('div', { class: 'mfm-sec' },
-                el('h3', {}, "Card images"),
-                el('div', { class: 'mfm-muted' }, `${s.images.missing_decks} missing from your decks · ${s.images.missing_tokens} tokens missing · ${mb(s.images.cached_bytes)} on this device`),
+                el('h3', {}, t('Card images')),
+                el('div', { class: 'mfm-muted' }, t('{decks} missing from your decks · {tokens} tokens missing · {size} on this device', { decks: s.images.missing_decks, tokens: s.images.missing_tokens, size: mb(s.images.cached_bytes) })),
                 running || imgs.state === 'paused' || imgs.state === 'done' && imgs.total > 0
                     ? el('div', {}, el('div', { class: 'mfm-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent) }, el('i', { style: `width:${percent}%` })),
-                        el('div', { class: 'mfm-muted' }, `${imgs.done} of ${imgs.total} (${percent}%) · ${mb(imgs.bytes)} downloaded${imgs.failed ? ` · ${imgs.failed} failed` : ""}`))
+                        el('div', { class: 'mfm-muted' }, downloaded(imgs, percent)))
                     : null,
                 el('div', { class: 'mfm-row', style: 'margin-top:8px' },
                     running
-                        ? el('button', { class: 'mfm-btn ghost', type: 'button', onclick: pauseImages }, "Pause")
-                        : el('button', { class: 'mfm-btn', type: 'button', disabled: s.images.missing_decks === 0, onclick: () => downloadImages('decks') }, imgs.state === 'paused' ? "Resume" : "Download for my decks"),
-                    el('button', { class: 'mfm-btn ghost', type: 'button', disabled: running || s.images.missing_tokens === 0, onclick: () => downloadImages('tokens') }, `Tokens (~${mb(s.images.missing_tokens * s.images.average_bytes)})`),
-                    el('button', { class: 'mfm-btn ghost', type: 'button', disabled: running, onclick: () => downloadImages('all') }, `Download all (~${mb(s.images.missing_all * s.images.average_bytes)})`))),
+                        ? el('button', { class: 'mfm-btn ghost', type: 'button', onclick: pauseImages }, t('Pause'))
+                        : el('button', { class: 'mfm-btn', type: 'button', disabled: s.images.missing_decks === 0, onclick: () => downloadImages('decks') }, imgs.state === 'paused' ? t('Resume') : t('Download for my decks')),
+                    el('button', { class: 'mfm-btn ghost', type: 'button', disabled: running || s.images.missing_tokens === 0, onclick: () => downloadImages('tokens') }, t('Tokens (~{size})', { size: mb(s.images.missing_tokens * s.images.average_bytes) })),
+                    el('button', { class: 'mfm-btn ghost', type: 'button', disabled: running, onclick: () => downloadImages('all') }, t('Download all (~{size})', { size: mb(s.images.missing_all * s.images.average_bytes) })))),
             el('div', { class: 'mfm-sec' },
-                el('h3', {}, "Version"),
+                el('h3', {}, t('Version')),
                 el('div', { class: 'mfm-row' },
-                    el('span', { class: 'mfm-muted' }, `App ${s.app_version} · Forge ${s.forge_revision} · ${s.catalog_printings} printings · engine ${s.engine === "ready" ? `ready (${Math.round(s.engine_load_ms / 100) / 10} s)` : "loading…"}`),
+                    el('span', { class: 'mfm-muted' }, `App ${s.app_version} · Forge ${s.forge_revision} · ` + t('{count} printings', { count: s.catalog_printings }) + ' · '
+                        + (s.engine === 'ready' ? t('engine ready ({seconds} s)', { seconds: Math.round(s.engine_load_ms / 100) / 10 }) : t('engine loading…'))),
                     s.update && s.update.available
-                        ? el('button', { class: 'mfm-btn', type: 'button', onclick: applyUpdate }, `Update to ${s.update.version}`)
-                        : el('button', { class: 'mfm-btn ghost', type: 'button', disabled: !s.server_reachable, onclick: checkUpdate }, "Check for updates")),
+                        ? el('button', { class: 'mfm-btn', type: 'button', onclick: applyUpdate }, t('Update to {version}', { version: s.update.version }))
+                        : el('button', { class: 'mfm-btn ghost', type: 'button', disabled: !s.server_reachable, onclick: checkUpdate }, t('Check for updates'))),
                 s.update && s.update.message ? el('div', { class: 'mfm-muted' }, s.update.message) : null),
             el('div', { class: 'mfm-sec mfm-muted mfm-wide' },
-                "ManaForge is free software (GPL-3.0) built on Forge. Card images come from Scryfall. Magic: The Gathering is a trademark of Wizards of the Coast.")));
+                t('ManaForge is free software (GPL-3.0) built on Forge. Card images come from Scryfall. Magic: The Gathering is a trademark of Wizards of the Coast.'))));
         // The panel is drawn again on every status poll (about once a second while images download). Keep what the
         // person was doing in it: where they had scrolled to, the open server field and what they were typing there.
         const before = panel.firstChild;
@@ -288,28 +379,28 @@
         const percent = imgs.total ? Math.round((100 * imgs.done) / imgs.total) : 0;
         const missing = everyCard ? o.missing_every_card : o.missing;
         let state;
-        if (s.decks === 0) state = "No decks on this device yet.";
-        else if (missing === 0) state = everyCard ? "Ready: every card has its image." : "Ready: every deck and token has its images.";
-        else state = `${missing} images missing for ${everyCard ? "every card" : "the decks and tokens"} (about ${mb(missing * s.images.average_bytes)}).`;
+        if (s.decks === 0) state = t('No decks on this device yet.');
+        else if (missing === 0) state = everyCard ? t('Ready: every card has its image.') : t('Ready: every deck and token has its images.');
+        else state = t(everyCard ? 'Every card: {count} images missing (about {size}).' : 'Decks and tokens: {count} images missing (about {size}).', { count: missing, size: mb(missing * s.images.average_bytes) });
         return el('div', { class: 'mfm-sec' },
-            el('h3', {}, "Offline play"),
-            el('div', { class: 'mfm-muted' }, `On this device: ${s.decks} of your decks · ${s.community_decks} community decks for the bots · ${s.catalog_printings} cards to search`),
+            el('h3', {}, t('Offline play')),
+            el('div', { class: 'mfm-muted' }, t('On this device: {decks} of your decks · {community} community decks for the bots · {cards} cards to search', { decks: s.decks, community: s.community_decks, cards: s.catalog_printings })),
             el('div', { class: 'mfm-muted' }, state),
-            o.signed_in ? null : el('div', { class: 'mfm-muted' }, "Sign in once while online to bring your decks and the community decks to this device."),
+            o.signed_in ? null : el('div', { class: 'mfm-muted' }, t('Sign in once while online to bring your decks and the community decks to this device.')),
             o.preparing
-                ? el('div', { class: 'mfm-muted' }, "Syncing your decks and the community decks…")
+                ? el('div', { class: 'mfm-muted' }, t('Syncing your decks and the community decks…'))
                 : (mine && imgs.state !== 'idle' && imgs.total > 0)
                     ? el('div', {}, el('div', { class: 'mfm-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent) }, el('i', { style: `width:${percent}%` })),
-                        el('div', { class: 'mfm-muted' }, `${imgs.done} of ${imgs.total} images (${percent}%) · ${mb(imgs.bytes)} downloaded${imgs.failed ? ` · ${imgs.failed} failed` : ""}`))
+                        el('div', { class: 'mfm-muted' }, downloaded(imgs, percent)))
                     : null,
             el('div', { class: 'mfm-row', style: 'margin-top:8px' },
-                el('span', { class: 'mfm-seg', role: 'group', 'aria-label': "What to download" },
-                    el('button', { type: 'button', disabled: running, 'aria-pressed': String(!everyCard), onclick: () => { everyCard = false; fillPanel(); } }, "Decks and tokens"),
-                    el('button', { type: 'button', disabled: running, 'aria-pressed': String(everyCard), onclick: () => { everyCard = true; fillPanel(); } }, `Every card (~${mb(o.missing_every_card * s.images.average_bytes)})`)),
+                el('span', { class: 'mfm-seg', role: 'group', 'aria-label': t('What to download') },
+                    el('button', { type: 'button', disabled: running, 'aria-pressed': String(!everyCard), onclick: () => { everyCard = false; fillPanel(); } }, t('Decks and tokens')),
+                    el('button', { type: 'button', disabled: running, 'aria-pressed': String(everyCard), onclick: () => { everyCard = true; fillPanel(); } }, t('Every card (~{size})', { size: mb(o.missing_every_card * s.images.average_bytes) }))),
                 running && !o.preparing
-                    ? el('button', { class: 'mfm-btn ghost', type: 'button', onclick: pauseImages }, "Pause")
-                    : el('button', { class: 'mfm-btn', type: 'button', disabled: running || !s.server_reachable, onclick: prepareOffline }, running ? "Getting ready…" : paused ? "Resume" : "Get ready to play offline")),
-            s.server_reachable ? null : el('div', { class: 'mfm-muted' }, "Needs a connection."));
+                    ? el('button', { class: 'mfm-btn ghost', type: 'button', onclick: pauseImages }, t('Pause'))
+                    : el('button', { class: 'mfm-btn', type: 'button', disabled: running || !s.server_reachable, onclick: prepareOffline }, running ? t('Getting ready…') : paused ? t('Resume') : t('Get ready to play offline'))),
+            s.server_reachable ? null : el('div', { class: 'mfm-muted' }, t('Needs a connection.')));
     }
 
     async function act(work) {

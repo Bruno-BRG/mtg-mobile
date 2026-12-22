@@ -27,6 +27,10 @@ public final class ImageDownloader {
     private static final int WORKERS = 2;
 
     private final ImageCache cache;
+    /** The printings the table shows in another language, by the id of the one they stand for. */
+    private final Supplier<Map<String, String>> translated;
+    /** Of the queued cards, the printing to fetch the normal image of where it is another one. */
+    private final Map<String, String> shown = new ConcurrentHashMap<>();
     private final ArrayDeque<String> queue = new ArrayDeque<>();
     private final Map<String, Integer> missingCache = new ConcurrentHashMap<>();
     private String state = "idle";
@@ -40,7 +44,12 @@ public final class ImageDownloader {
     private int running;
 
     public ImageDownloader(ImageCache cache) {
+        this(cache, Map::of);
+    }
+
+    public ImageDownloader(ImageCache cache, Supplier<Map<String, String>> translated) {
         this.cache = cache;
+        this.translated = translated;
     }
 
     /**
@@ -48,19 +57,28 @@ public final class ImageDownloader {
      * Script-only catalog rows (no Scryfall printing, so no picture) are left out.
      */
     public LinkedHashSet<String> missing(Collection<String> scryfallIds) {
+        return missing(scryfallIds, translated.get());
+    }
+
+    private LinkedHashSet<String> missing(Collection<String> scryfallIds, Map<String, String> printings) {
         var missing = new LinkedHashSet<String>();
         for (String id : scryfallIds) {
             if (id == null || id.isBlank() || Catalog.isScriptOnly(id)) {
                 continue;
             }
             for (String size : ImageCache.SIZES) {
-                if (!cache.has(id, size)) {
+                if (!cache.has(imageId(id, size, printings), size)) {
                     missing.add(id);
                     break;
                 }
             }
         }
         return missing;
+    }
+
+    /** Whose picture of this size the card needs. The art has no text, so only the whole card is translated. */
+    private static String imageId(String id, String size, Map<String, String> printings) {
+        return "normal".equals(size) ? printings.getOrDefault(id, id) : id;
     }
 
     /**
@@ -84,7 +102,14 @@ public final class ImageDownloader {
         if (!"paused".equals(state) || !newScope.equals(scope)) {
             queue.clear();
             missingCache.clear();
-            queue.addAll(missing(ids.get()));
+            shown.clear();
+            Map<String, String> printings = translated.get();
+            for (String id : missing(ids.get(), printings)) {
+                queue.add(id);
+                if (printings.containsKey(id)) {
+                    shown.put(id, printings.get(id));
+                }
+            }
             scope = newScope;
             total = queue.size();
             done = 0;
@@ -130,11 +155,12 @@ public final class ImageDownloader {
                 long downloaded = 0;
                 boolean incomplete = false;
                 for (String size : ImageCache.SIZES) {
-                    if (cache.has(id, size)) {
+                    String image = imageId(id, size, shown);
+                    if (cache.has(image, size)) {
                         continue;
                     }
                     try {
-                        downloaded += cache.download(id, size).length;
+                        downloaded += cache.download(image, size).length;
                     } catch (FileNotFoundException e) {
                         incomplete = true;
                     } catch (IOException e) {

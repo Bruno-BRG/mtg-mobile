@@ -33,14 +33,17 @@ public final class SyncService {
     private final RemoteClient remote;
     private final UpdateChecker updates;
     private final CatalogUpdater catalog;
+    private final TranslationUpdater translations;
     private volatile boolean running;
     private volatile Result last;
 
-    public SyncService(AppStore store, RemoteClient remote, UpdateChecker updates, CatalogUpdater catalog) {
+    public SyncService(AppStore store, RemoteClient remote, UpdateChecker updates, CatalogUpdater catalog,
+            TranslationUpdater translations) {
         this.store = store;
         this.remote = remote;
         this.updates = updates;
         this.catalog = catalog;
+        this.translations = translations;
         this.last = store.setting("sync.last").map(json -> com.manaforge.mobile.server.Json.read(json, Result.class))
                 .orElse(null);
     }
@@ -94,6 +97,11 @@ public final class SyncService {
                     : added + (added == 1 ? " new card in the catalog" : " new cards in the catalog"));
         } catch (IOException e) {
             parts.add("catalog not updated (" + e.getMessage() + ")");
+        }
+        try {
+            translations.update();
+        } catch (IOException e) {
+            parts.add("card translations not updated (" + e.getMessage() + ")");
         }
         try {
             UpdateChecker.Check check = updates.check();

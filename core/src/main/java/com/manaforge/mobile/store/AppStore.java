@@ -34,6 +34,12 @@ public final class AppStore {
     /** holder is "person", "bot" or null for an open seat. */
     public record SeatRow(int seat, String holder, Long deckId, String botLevel, String ownerName) {}
 
+    /** A draft or sealed pod. state is null until it starts. */
+    public record DraftRow(String code, String kind, String setCode, String setName, String status, String state) {}
+
+    /** botName is null in the player's seat, and in the others until the pod starts. */
+    public record DraftSeat(int seat, String botName, Long deckId, String build) {}
+
     private static final int SCHEMA = 2;
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -111,11 +117,12 @@ public final class AppStore {
     // Decks --------------------------------------------------------------------------------------------------------
 
     /**
-     * The player's own decks: the decks of their account and those made on the phone. The bundled starters are listed
+     * The player's own decks: the decks of their account and those made on the phone, without the ones the bots of a
+     * draft built (origin draft). The bundled starters are listed
      * only until the account's decks reach the phone; the bots keep playing them (starterDecks).
      */
     public List<Deck> decks() {
-        return db.query("SELECT * FROM decks WHERE deleted = 0 AND origin <> 'community' AND (origin <> 'starter' "
+        return db.query("SELECT * FROM decks WHERE deleted = 0 AND origin NOT IN ('community', 'draft') AND (origin <> 'starter' "
                 + "OR NOT EXISTS (SELECT 1 FROM decks r WHERE r.deleted = 0 AND r.origin = 'remote')) "
                 + "ORDER BY updated_at DESC", AppStore::deck);
     }
@@ -419,6 +426,12 @@ public final class AppStore {
         return db.query("SELECT * FROM game_tables WHERE status <> 'closed' ORDER BY updated_at DESC", AppStore::table);
     }
 
+    /** The ids of the matches played on this phone, newest first. */
+    public List<String> newestMatches(int limit) {
+        return db.query("SELECT match_id FROM matches ORDER BY created_at DESC LIMIT ?", row -> row.getString("match_id"),
+                limit);
+    }
+
     public Optional<Table> table(String code) {
         return db.one("SELECT * FROM game_tables WHERE code = ?", AppStore::table, code);
     }
@@ -454,6 +467,85 @@ public final class AppStore {
         db.update("UPDATE table_seats SET holder = ?, deck_id = ?, bot_level = ?, owner_name = ? "
                 + "WHERE table_code = ? AND seat = ?", holder, deckId, botLevel, ownerName, code, seat);
         touchTable(code, null);
+    }
+
+    // Drafts -------------------------------------------------------------------------------------------------------
+
+    /** The player's pods, the one used last first. */
+    public List<DraftRow> drafts() {
+        return db.query("SELECT * FROM drafts ORDER BY updated_at DESC LIMIT 20", AppStore::draft);
+    }
+
+    public Optional<DraftRow> draft(String code) {
+        return db.one("SELECT * FROM drafts WHERE code = ?", AppStore::draft, code);
+    }
+
+    public List<DraftSeat> draftSeats(String code) {
+        return db.query("SELECT * FROM draft_seats WHERE draft_code = ? ORDER BY seat", row -> new DraftSeat(
+                row.getInt("seat"), row.getString("bot_name"), (Long) longOrNull(row, "deck_id"),
+                row.getString("build_json")), code);
+    }
+
+    public void createDraft(String code, String kind, String setCode, String setName, int seats) {
+        db.transaction(() -> {
+            db.update("INSERT INTO drafts (code, kind, set_code, set_name, status, updated_at) "
+                    + "VALUES (?, ?, ?, ?, 'waiting', ?)", code, kind, setCode, setName, Instant.now().toString());
+            for (int seat = 0; seat < seats; seat++) {
+                db.update("INSERT INTO draft_seats (draft_code, seat) VALUES (?, ?)", code, seat);
+            }
+        });
+    }
+
+    public void nameDraftBot(String code, int seat, String name) {
+        db.update("UPDATE draft_seats SET bot_name = ? WHERE draft_code = ? AND seat = ?", name, code, seat);
+    }
+
+    public void saveDraft(String code, String status, String state) {
+        db.update("UPDATE drafts SET status = ?, state_json = ?, updated_at = ? WHERE code = ?", status, state,
+                Instant.now().toString(), code);
+    }
+
+    public void setDraftDeck(String code, int seat, long deckId, String build) {
+        db.update("UPDATE draft_seats SET deck_id = ?, build_json = ? WHERE draft_code = ? AND seat = ?", deckId, build,
+                code, seat);
+    }
+
+    /** Clears a drafted deck for its new cards and gives it its name, format and origin. */
+    public void prepareDrafted(long deckId, String name, String format, String origin) {
+        db.update("DELETE FROM deck_cards WHERE deck_id = ?", deckId);
+        db.update("UPDATE decks SET name = ?, format = ?, origin = CASE origin WHEN 'local' THEN ? ELSE origin END "
+                + "WHERE id = ?", name, format, origin, deckId);
+    }
+
+    public void addDraftTable(String code, String tableCode) {
+        db.update("INSERT INTO draft_tables (draft_code, table_code) VALUES (?, ?)", code, tableCode);
+    }
+
+    /** The pod's tables still open, the newest first. */
+    public List<Table> draftTables(String code) {
+        return db.query("SELECT t.* FROM draft_tables d JOIN game_tables t ON t.code = d.table_code "
+                + "WHERE d.draft_code = ? AND t.status <> 'closed' ORDER BY t.id DESC", AppStore::table, code);
+    }
+
+    /** Deletes a pod with the decks its bots built, except those of a table still open. The player's deck stays. */
+    public void deleteDraft(String code, String botOrigin) {
+        db.transaction(() -> {
+            String unused = "SELECT d.id FROM decks d JOIN draft_seats s ON s.deck_id = d.id WHERE s.draft_code = ? "
+                    + "AND d.origin = ? AND d.id NOT IN (SELECT p.deck_id FROM table_seats p JOIN game_tables t "
+                    + "ON t.code = p.table_code WHERE t.status <> 'closed' AND p.deck_id IS NOT NULL)";
+            for (long deck : db.query(unused, row -> row.getLong(1), code, botOrigin)) {
+                db.update("DELETE FROM deck_cards WHERE deck_id = ?", deck);
+                db.update("DELETE FROM decks WHERE id = ?", deck);
+            }
+            db.update("DELETE FROM draft_tables WHERE draft_code = ?", code);
+            db.update("DELETE FROM draft_seats WHERE draft_code = ?", code);
+            db.update("DELETE FROM drafts WHERE code = ?", code);
+        });
+    }
+
+    private static DraftRow draft(SqlDriver.Columns row) {
+        return new DraftRow(row.getString("code"), row.getString("kind"), row.getString("set_code"),
+                row.getString("set_name"), row.getString("status"), row.getString("state_json"));
     }
 
     private String newCode() {

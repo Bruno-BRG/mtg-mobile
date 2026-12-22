@@ -153,6 +153,61 @@ class OfflineContractTest {
     }
 
     @Test
+    void cardsAreFoundAndReadInPortuguese() throws Exception {
+        catalog.saveTranslations("pt", List.of(
+                new Catalog.Translation("Shock", "Choque Elétrico", "Mágica Instantânea", "Causa 2 pontos de dano."),
+                new Catalog.Translation("Opt", "Optar", "Mágica Instantânea", null)));
+
+        Reply names = api.handle(request("GET", "/api/cards/translations/names", Map.of("lang", "pt"))).orElseThrow();
+        assertEquals("[\"Choque Elétrico\",\"Mágica Instantânea\"]",
+                json(names).getAsJsonObject("names").get("Shock").toString());
+
+        Reply texts = api.handle(new Request("GET", "/api/cards/translations",
+                Map.of("lang", List.of("pt"), "name", List.of("shock", "Opt", "Fire")), "", Map.of())).orElseThrow();
+        JsonArray data = json(texts).getAsJsonArray("data");
+        assertEquals(2, data.size(), "every name asked for that was printed in the language");
+        assertTrue(data.toString().contains("\"printed_name\":\"Choque Elétrico\""));
+
+        Reply found = api.handle(request("GET", "/api/cards/search", Map.of("q", "eletrico", "lang", "pt")))
+                .orElseThrow();
+        assertEquals(1, json(found).getAsJsonObject("meta").get("total").getAsInt());
+        assertEquals("Shock", json(found).getAsJsonArray("data").get(0).getAsJsonObject().get("name").getAsString());
+        Reply english = api.handle(request("GET", "/api/cards/search", Map.of("q", "eletrico"))).orElseThrow();
+        assertEquals(0, json(english).getAsJsonArray("data").size());
+
+        ApiException unknown = assertThrows(ApiException.class,
+                () -> api.handle(request("GET", "/api/cards/translations/names", Map.of("lang", "xx"))));
+        assertEquals(422, unknown.status);
+    }
+
+    @Test
+    void aCardShowsItsPortuguesePrintingOrElseTheEnglishOne() throws Exception {
+        catalog.saveTranslatedPrintings("pt", Map.of("shock-1", "choque-1"));
+        writeImage("choque-1", "normal", "choque".getBytes(StandardCharsets.UTF_8));
+        writeImage("shock-1", "normal", "shock".getBytes(StandardCharsets.UTF_8));
+        writeImage("fire-ice-1", "normal", "fire".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals("choque", image("shock-1", Map.of("size", "normal", "lang", "pt")));
+        assertEquals("pt", store.setting(OfflineApi.CARD_LANGUAGE).orElseThrow(), "the image downloads follow it");
+        assertEquals("fire", image("fire-ice-1", Map.of("size", "normal", "lang", "pt")), "never printed in it");
+        assertEquals("shock", image("shock-1", Map.of("size", "normal")));
+
+        Reply large = api.handle(request("GET", "/api/cards/shock-1/image", Map.of("size", "large", "lang", "pt")))
+                .orElseThrow();
+        assertEquals(302, large.status());
+        assertEquals("https://cards.scryfall.io/large/front/c/h/choque-1.jpg", large.headers().get("Location"));
+    }
+
+    private String image(String id, Map<String, String> query) throws Exception {
+        Reply reply = api.handle(request("GET", "/api/cards/" + id + "/image", query)).orElseThrow();
+        return new String(reply.body(), StandardCharsets.UTF_8);
+    }
+
+    private static JsonObject json(Reply reply) {
+        return JsonParser.parseString(new String(reply.body(), StandardCharsets.UTF_8)).getAsJsonObject();
+    }
+
+    @Test
     void aConcedeThatEndsTheMatchAnswers200() throws Exception {
         AppStore.Table table = store.createTable("Test", "casual", 2, 20, null, "Me");
         journal.create(new MatchRecord("m_1", table.code(), 1L, List.of(), "running", Instant.now(), "test", null));
@@ -203,7 +258,9 @@ class OfflineContractTest {
     }
 
     private static Request request(String method, String path, Map<String, String> query) {
-        return new Request(method, path, query, "", Map.of());
+        var values = new java.util.HashMap<String, List<String>>();
+        query.forEach((name, value) -> values.put(name, List.of(value)));
+        return new Request(method, path, values, "", Map.of());
     }
 
     /** Enough of the engine for the concede route: it answers a finished view, as a two-seat concession does. */
@@ -241,6 +298,11 @@ class OfflineContractTest {
         @Override
         public List<com.manaforge.engine.api.EngineTypes.LogLine> transcript(String matchId, int seat) {
             return List.of();
+        }
+
+        @Override
+        public void replay(String matchId, com.manaforge.engine.api.ReplayListener listener) {
+            throw new UnsupportedOperationException();
         }
 
         @Override

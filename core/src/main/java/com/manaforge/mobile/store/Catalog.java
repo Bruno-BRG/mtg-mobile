@@ -2,6 +2,7 @@ package com.manaforge.mobile.store;
 
 import com.manaforge.engine.api.PrintingIndex;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -37,6 +38,9 @@ public final class Catalog implements PrintingIndex {
     public record TokenPrinting(String scryfallId, String setCode, String collectorNumber, String name,
             String imageArtCrop, String imageNormal) {}
 
+    /** A card, or one face of a two-faced card, as printed in another language, by its English name. */
+    public record Translation(String name, String printedName, String typeLine, String oracleText) {}
+
     private final Db db;
     private final AtomicLong version = new AtomicLong();
     /**
@@ -58,7 +62,14 @@ public final class Catalog implements PrintingIndex {
                 + "set_code TEXT NOT NULL, collector_number TEXT NOT NULL, name TEXT NOT NULL, image_art_crop TEXT, "
                 + "image_normal TEXT, updated_at TEXT NOT NULL);\n"
                 + "CREATE INDEX IF NOT EXISTS token_printings_printing ON token_printings "
-                + "(set_code COLLATE NOCASE, collector_number COLLATE NOCASE);\n");
+                + "(set_code COLLATE NOCASE, collector_number COLLATE NOCASE);\n"
+                // Cards in another language, and for each printing the one in it with the same art, as the server
+                // pairs them. lang is Scryfall's code ("pt").
+                + "CREATE TABLE IF NOT EXISTS card_translations (lang TEXT NOT NULL, lower_name TEXT NOT NULL, "
+                + "name TEXT NOT NULL, printed_name TEXT NOT NULL, search_name TEXT NOT NULL, type_line TEXT, "
+                + "oracle_text TEXT, PRIMARY KEY (lang, lower_name));\n"
+                + "CREATE TABLE IF NOT EXISTS translated_printings (lang TEXT NOT NULL, scryfall_id TEXT NOT NULL, "
+                + "translated_id TEXT NOT NULL, PRIMARY KEY (lang, scryfall_id));\n");
     }
 
     /**
@@ -172,6 +183,65 @@ public final class Catalog implements PrintingIndex {
                 row -> Long.parseLong(row.getString(1))).orElse(0L);
     }
 
+    // Other languages ----------------------------------------------------------------------------------------------
+
+    /** Writes these cards over what the phone has of them. */
+    public void saveTranslations(String lang, List<Translation> cards) {
+        db.transaction(() -> {
+            for (Translation card : cards) {
+                db.update("INSERT OR REPLACE INTO card_translations (lang, lower_name, name, printed_name, search_name, "
+                                + "type_line, oracle_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        lang, nameKey(card.name()), card.name(), card.printedName(), plain(card.printedName()),
+                        card.typeLine(), card.oracleText());
+            }
+        });
+    }
+
+    /** Writes which printing shows each of these printings in the language, by Scryfall id. */
+    public void saveTranslatedPrintings(String lang, Map<String, String> printings) {
+        db.transaction(() -> printings.forEach((id, translated) -> db.update(
+                "INSERT OR REPLACE INTO translated_printings (lang, scryfall_id, translated_id) VALUES (?, ?, ?)",
+                lang, id, translated)));
+    }
+
+    /** Every English name with its printed name and type line. */
+    public Map<String, List<String>> translatedNames(String lang) {
+        var names = new LinkedHashMap<String, List<String>>();
+        db.query("SELECT name, printed_name, type_line FROM card_translations WHERE lang = ? ORDER BY lower_name",
+                row -> names.put(row.getString(1), List.of(row.getString(2), orEmpty(row.getString(3)))), lang);
+        return names;
+    }
+
+    /** The cards of these English names that were printed in the language. */
+    public List<Translation> translations(String lang, Collection<String> names) {
+        var args = new ArrayList<Object>();
+        args.add(lang);
+        names.stream().map(Catalog::nameKey).distinct().forEach(args::add);
+        return db.query("SELECT name, printed_name, type_line, oracle_text FROM card_translations WHERE lang = ? "
+                        + "AND lower_name IN (" + String.join(", ", Collections.nCopies(args.size() - 1, "?")) + ")",
+                row -> new Translation(row.getString(1), row.getString(2), row.getString(3), row.getString(4)),
+                args.toArray());
+    }
+
+    /** The printing in the language that shows this one. */
+    public Optional<String> translatedPrinting(String lang, String scryfallId) {
+        return db.one("SELECT translated_id FROM translated_printings WHERE lang = ? AND scryfall_id = ?",
+                row -> row.getString(1), lang, scryfallId);
+    }
+
+    /** Every printing that another one shows in the language, for the image downloader. */
+    public Map<String, String> translatedPrintings(String lang) {
+        var printings = new HashMap<String, String>();
+        db.query("SELECT scryfall_id, translated_id FROM translated_printings WHERE lang = ?",
+                row -> printings.put(row.getString(1), row.getString(2)), lang);
+        return printings;
+    }
+
+    /** Lower case without accents, so "magica" finds "Mágica". */
+    private static String plain(String text) {
+        return Normalizer.normalize(nameKey(text), Normalizer.Form.NFD).replaceAll("\\p{M}", "");
+    }
+
     public int size() {
         return db.one("SELECT COUNT(*) FROM cards", row -> row.getInt(1)).orElse(0);
     }
@@ -258,16 +328,29 @@ public final class Catalog implements PrintingIndex {
 
     /** Cards whose name contains the query, names that start with it first. One printing per name. */
     public List<Card> search(String query, int page, int perPage) {
-        String like = "%" + query.strip().replace("%", "").replace("_", "") + "%";
-        String starts = query.strip().replace("%", "").replace("_", "") + "%";
-        return db.query("SELECT " + COLUMNS + " FROM cards WHERE id IN (SELECT MIN(id) FROM cards WHERE name LIKE ? "
-                        + "GROUP BY name) ORDER BY (name LIKE ?) DESC, name LIMIT ? OFFSET ?",
-                Catalog::card, like, starts, perPage, Math.max(0, page - 1) * perPage);
+        return search(query, "", page, perPage);
     }
 
-    public int count(String query) {
-        String like = "%" + query.strip().replace("%", "").replace("_", "") + "%";
-        return db.one("SELECT COUNT(DISTINCT name) FROM cards WHERE name LIKE ?", row -> row.getInt(1), like).orElse(0);
+    /** The same search, which also finds a card by its printed name in lang ("" for English alone). */
+    public List<Card> search(String query, String lang, int page, int perPage) {
+        String text = searchText(query);
+        return db.query("SELECT " + COLUMNS + " FROM cards WHERE id IN (SELECT MIN(id) FROM cards WHERE " + NAMED
+                        + " GROUP BY name) ORDER BY (name LIKE ?) DESC, name LIMIT ? OFFSET ?",
+                Catalog::card, "%" + text + "%", lang, "%" + plain(text) + "%", text + "%", perPage,
+                Math.max(0, page - 1) * perPage);
+    }
+
+    public int count(String query, String lang) {
+        String text = searchText(query);
+        return db.one("SELECT COUNT(DISTINCT name) FROM cards WHERE " + NAMED, row -> row.getInt(1), "%" + text + "%",
+                lang, "%" + plain(text) + "%").orElse(0);
+    }
+
+    private static final String NAMED = "(name LIKE ? OR name COLLATE NOCASE IN (SELECT t.name FROM card_translations t "
+            + "WHERE t.lang = ? AND t.search_name LIKE ?))";
+
+    private static String searchText(String query) {
+        return query.strip().replace("%", "").replace("_", "");
     }
 
     /** All printings with their image addresses, for the image downloader. */

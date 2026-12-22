@@ -65,7 +65,9 @@ O motor do `mtg` usa APIs do Java 21 que o Android não tem: threads virtuais, `
   - [x] `POST /api/tables/{code}/start`
   - [x] `GET /api/tables/{code}/match`, `POST .../choices`, `GET .../options`, `POST .../concede`, `GET .../stream` (SSE)
   - [ ] `GET /api/tables/stream` (SSE do lobby; hoje o lobby recarrega ao voltar)
-  - [ ] `GET /api/matches`, `GET /api/matches/{id}` (histórico local)
+  - [x] `GET /api/matches`, `GET /api/matches/{id}`, `.../export`, `.../replay` e `.../replay/steps` (histórico e replay locais)
+  - [x] `GET /api/cards/translations`, `.../translations/names` e `lang` na busca e na imagem (cartas em português offline)
+  - [x] Tutorial (`POST /api/tutorial`) e `/api/drafts...`: draft e selado contra bots, com o mesmo `DraftPod` do servidor (`OfflineDrafts`). Draft com amigos só online.
   - [ ] Edição de decks offline (`POST/PATCH/DELETE /api/decks...`) com a mesma checagem de formato do servidor (`EngineCatalog.formatReport`)
 - [x] Journal em SQLite (`SqliteMatchJournal`), durável antes de cada escolha avançar
 - [x] Recuperação: fechar o app no meio da partida e reabrir retoma pelo journal
@@ -121,6 +123,7 @@ No app:
 - [x] `UpdateChecker`: compara o manifest com as versões locais
 - [x] Banner "Aparelho de <nome>: há uma atualização para a versão 1.0.1. Atualizar?" com notas da versão
 - [x] Catálogo: a cada sincronização online, as impressões novas do servidor entram no catálogo do celular (`CatalogUpdater`)
+- [x] Traduções: `TranslationUpdater` copia as cartas em português do servidor (`GET /api/mobile/translations` e `translated-printings`), só as novas, e recomeça quando o servidor as lê de novo
 - [ ] Regras do Forge: hoje só mudam com um APK novo
 - [ ] Interface (bundle web): baixa para `files/web/<versão>`, confere hash, passa a servir na próxima abertura; volta para a versão do APK se falhar
 - [ ] APK: baixa, confere hash e assinatura, chama o instalador do Android (`REQUEST_INSTALL_PACKAGES`)
@@ -145,7 +148,7 @@ Celulares compridos (20:9, 21:9), tablets (4:3, 16:10) e dobráveis (quase quadr
 
 - [x] Medir: abertura a frio, carga do Forge, tempo por decisão de cada nível de bot, memória, tamanho do APK
 - [ ] Carga do Forge em segundo plano enquanto a pessoa navega no lobby (já é assíncrona no motor)
-- [ ] Cartas com `LOAD_CARD_SCRIPTS_LAZILY` ligado no celular, se o replay continuar determinístico
+- [x] Cartas lidas sob demanda no celular (`manaforge.forge.lazyCards`); um booster lê só a coleção dele
 - [ ] Snapshot do banco de cartas do Forge após a primeira carga, para abrir mais rápido
 - [ ] Bots Hard e Expert: limitar o orçamento de busca no celular (outro perfil fixo, documentado para o replay)
 - [ ] Ritmo da mesa sem jank em aparelho médio (60 fps nas animações, desligar efeitos caros com `performance.ts`)

@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -48,6 +49,26 @@ class ImageDownloaderTest {
         assertEquals(0, progress.failed(), "nothing failed: the script-only card was never asked of Scryfall");
         assertEquals(8, progress.bytes());
         assertEquals(Set.of(real + "/normal", real + "/art_crop"), Set.copyOf(fetched));
+    }
+
+    @Test
+    void theWholeCardComesInItsTranslatedPrintingAndTheArtInItsOwn() throws Exception {
+        String english = "85b7aef6-33fd-45ff-bbe7-1e943e43bb19";
+        String portuguese = "c0c88ac1-4141-4100-88e5-99721f59d3f9";
+        List<String> fetched = new CopyOnWriteArrayList<>();
+        ImageCache cache = new ImageCache(new File(dir.toFile(), "images"), null, (id, size) -> {
+            fetched.add(id + "/" + size);
+            return new byte[] {1};
+        });
+        ImageDownloader downloader = new ImageDownloader(cache, () -> Map.of(english, portuguese));
+
+        downloader.start("decks", () -> List.of(english));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!"done".equals(downloader.progress().state()) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(Set.of(portuguese + "/normal", english + "/art_crop"), Set.copyOf(fetched));
+        assertEquals(0, downloader.missing(List.of(english)).size());
     }
 
     @Test

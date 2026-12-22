@@ -164,6 +164,7 @@ public final class MobileApi {
         out.put("server_url", app.serverUrl());
         out.put("server_reachable", app.serverReachable());
         out.put("local_tables", app.store().openTables().stream().map(table -> table.code()).toList());
+        out.put("local_drafts", app.store().drafts().stream().map(draft -> draft.code()).toList());
         out.put("decks", app.store().decks().size());
         out.put("community_decks", app.store().communityDecks().size());
         out.put("player", app.store().profile().name());

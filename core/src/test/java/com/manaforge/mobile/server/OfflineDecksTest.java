@@ -9,6 +9,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.manaforge.engine.api.EngineCatalog;
+import com.manaforge.engine.api.EngineTypes.BoosterSet;
 import com.manaforge.engine.api.EngineTypes.DeckLines;
 import com.manaforge.engine.api.EngineTypes.DeckSpec;
 import com.manaforge.engine.api.EngineTypes.FormatReport;
@@ -570,14 +571,15 @@ class OfflineDecksTest {
 
     private static Request request(String method, String pathAndQuery, String body) {
         String path = pathAndQuery;
-        Map<String, String> query = new java.util.HashMap<>();
+        Map<String, List<String>> query = new java.util.HashMap<>();
         int question = pathAndQuery.indexOf('?');
         if (question >= 0) {
             path = pathAndQuery.substring(0, question);
             for (String part : pathAndQuery.substring(question + 1).split("&")) {
                 int equals = part.indexOf('=');
                 if (equals > 0) {
-                    query.put(part.substring(0, equals), part.substring(equals + 1));
+                    query.computeIfAbsent(part.substring(0, equals), name -> new ArrayList<>())
+                            .add(part.substring(equals + 1));
                 }
             }
         }
@@ -637,6 +639,26 @@ class OfflineDecksTest {
         }
 
         @Override
+        public List<BoosterSet> boosterSets() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<PackCard> openPack(String setCode) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int draftPick(List<PackCard> pack, List<PackCard> pool) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public DeckLines limitedDeck(List<PackCard> pool) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public List<ScriptedCard> scriptedCards() {
             throw new UnsupportedOperationException();
         }
@@ -676,6 +698,11 @@ class OfflineDecksTest {
         @Override
         public List<LogLine> transcript(String matchId, int seat) {
             return List.of();
+        }
+
+        @Override
+        public void replay(String matchId, com.manaforge.engine.api.ReplayListener listener) {
+            throw new UnsupportedOperationException();
         }
 
         @Override

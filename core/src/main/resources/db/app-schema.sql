@@ -98,6 +98,32 @@ CREATE TABLE IF NOT EXISTS match_choices (
     PRIMARY KEY (match_id, seq)
 );
 
+-- The pods the player drafts in with bots. The player always holds seat 0; state_json is the engine's DraftPod.State.
+CREATE TABLE IF NOT EXISTS drafts (
+    code TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    set_code TEXT NOT NULL,
+    set_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    state_json TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS draft_seats (
+    draft_code TEXT NOT NULL REFERENCES drafts (code) ON DELETE CASCADE,
+    seat INTEGER NOT NULL,
+    bot_name TEXT,
+    deck_id INTEGER,
+    build_json TEXT,
+    PRIMARY KEY (draft_code, seat)
+);
+
+CREATE TABLE IF NOT EXISTS draft_tables (
+    draft_code TEXT NOT NULL REFERENCES drafts (code) ON DELETE CASCADE,
+    table_code TEXT NOT NULL,
+    PRIMARY KEY (draft_code, table_code)
+);
+
 -- Small values the app keeps between starts: the server address, the mode, the last sync, versions installed.
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,

@@ -13,6 +13,7 @@ import com.manaforge.engine.api.EngineTypes.MatchView;
 import com.manaforge.engine.api.EngineTypes.SeatSpec;
 import com.manaforge.engine.api.MatchEngine;
 import com.manaforge.engine.api.MatchJournal;
+import com.manaforge.engine.tutorial.Tutorial;
 import com.manaforge.mobile.decks.DeckListParser;
 import com.manaforge.mobile.decks.DeckPower;
 import com.manaforge.mobile.decks.DeckProfile;
@@ -56,12 +57,17 @@ public final class OfflineApi {
 
     /** The phone's one person. The web UI compares ids; the server's own id is used once the phone has synced. */
     static final long LOCAL_USER_ID = 1;
+    /** The setting that keeps the language the page last showed cards in, for the image downloads; "" is English. */
+    public static final String CARD_LANGUAGE = "cards.language";
+    /** The languages cards are kept in besides English, as on the server. */
+    private static final Set<String> CARD_LANGUAGES = Set.of("pt");
+    private static final int MAX_TRANSLATIONS = 100;
     /** Community decks belong to other players; the web UI only needs an id that is not the player's. */
     static final long COMMUNITY_USER_ID = 0;
     private static final Duration STREAM_POLL = Duration.ofSeconds(15);
     private static final List<String> FORMATS = List.of("casual", "commander", "standard", "modern", "pauper", "pioneer");
     private static final Set<String> DECK_FORMATS = Set.of(
-            "commander", "brawl", "standard", "pioneer", "modern", "pauper", "casual");
+            "commander", "brawl", "standard", "pioneer", "modern", "pauper", "limited", "casual");
     private static final Set<String> DECK_ZONES = Set.of("mainboard", "commander", "sideboard", "maybeboard");
     private static final Set<String> FINISHES = Set.of(
             "standard", "foil", "gilded", "prismatic", "ghost", "nebula", "borderless");
@@ -81,6 +87,8 @@ public final class OfflineApi {
     private final ImageCache images;
     private final Engines engines;
     private final MatchJournal journal;
+    private final OfflineMatches matches;
+    private final OfflineDrafts drafts;
     private final TableEvents events = new TableEvents();
     private final SecureRandom random = new SecureRandom();
     private final List<Route> routes = new ArrayList<>();
@@ -112,6 +120,8 @@ public final class OfflineApi {
         this.images = images;
         this.engines = engines;
         this.journal = journal;
+        this.matches = new OfflineMatches(store, journal, engines);
+        this.drafts = new OfflineDrafts(store, catalog, engines);
 
         get("/api/health", (r, m) -> Reply.ok(health()));
         get("/api/auth/me", (r, m) -> Reply.ok(Map.of("user", user())));
@@ -120,7 +130,10 @@ public final class OfflineApi {
 
         get("/api/cards/search", (r, m) -> searchCards(r));
         get("/api/cards/image", (r, m) -> cardImageByName(r.param("name", ""), r.param("size", "normal")));
-        get("/api/cards/([^/]+)/image", (r, m) -> cardImage(m.group(1), r.param("size", "normal")));
+        get("/api/cards/translations", (r, m) -> translations(r));
+        get("/api/cards/translations/names", (r, m) -> translatedNames(language(r.param("lang", ""))));
+        get("/api/cards/([^/]+)/image", (r, m) -> cardImage(m.group(1), r.param("size", "normal"),
+                r.param("lang", "")));
         get("/api/cards/([^/]+)/printings", (r, m) -> printings(m.group(1)));
         get("/api/cards/([^/]+)", (r, m) -> Reply.ok(cardJson(catalog.byScryfallId(m.group(1))
                 .orElseThrow(() -> ApiException.notFound("Unknown card.")))));
@@ -153,8 +166,9 @@ public final class OfflineApi {
         delete("/api/decks/(\\d+)/cards/(\\d+)", (r, m) -> deleteDeckCard(m.group(1), m.group(2)));
 
         get("/api/tables", (r, m) -> Reply.ok(Map.of("tables",
-                store.openTables().stream().map(this::tableSummary).toList())));
+                store.openTables().stream().filter(table -> !tutorial(table)).map(this::tableSummary).toList())));
         get("/api/tables/stream", (r, m) -> events.stream());
+        post("/api/tutorial", (r, m) -> startTutorial());
         post("/api/tables", (r, m) -> createTable(r));
         get("/api/tables/([A-Z0-9]+)", (r, m) -> Reply.ok(tableState(table(m.group(1)))));
         post("/api/tables/([A-Z0-9]+)/close", (r, m) -> closeTable(table(m.group(1))));
@@ -173,7 +187,27 @@ public final class OfflineApi {
         post("/api/tables/([A-Z0-9]+)/match/emotes", (r, m) -> Reply.noContent());
         get("/api/tables/([A-Z0-9]+)/match/stream", (r, m) -> matchStream(m.group(1), r));
 
-        get("/api/matches", (r, m) -> Reply.ok(Map.of("matches", List.of())));
+        get("/api/drafts/sets", (r, m) -> drafts.sets());
+        get("/api/drafts", (r, m) -> Reply.ok(Map.of("drafts", drafts.list())));
+        post("/api/drafts", (r, m) -> drafts.create(r.json()));
+        get("/api/drafts/([^/]+)", (r, m) -> drafts.show(m.group(1)));
+        post("/api/drafts/([^/]+)/join", (r, m) -> drafts.show(m.group(1)));
+        post("/api/drafts/([^/]+)/leave", (r, m) -> drafts.leave(m.group(1)));
+        post("/api/drafts/([^/]+)/start", (r, m) -> drafts.start(m.group(1)));
+        post("/api/drafts/([^/]+)/picks", (r, m) -> drafts.pick(m.group(1), r.json()));
+        get("/api/drafts/([^/]+)/build", (r, m) -> drafts.suggest(m.group(1)));
+        put("/api/drafts/([^/]+)/deck", (r, m) -> drafts.saveDeck(m.group(1), r.body()));
+        post("/api/drafts/([^/]+)/tables", (r, m) -> {
+            Table table = drafts.openTable(m.group(1), r.json(), botLevel(Json.string(r.json(), "level", "medium")));
+            events.changed(table.code());
+            return Reply.created(Map.of("code", table.code()));
+        });
+
+        get("/api/matches", (r, m) -> matches.list());
+        get("/api/matches/([^/]+)", (r, m) -> matches.log(m.group(1)));
+        get("/api/matches/([^/]+)/export", (r, m) -> matches.export(m.group(1), r.param("format", "")));
+        get("/api/matches/([^/]+)/replay", (r, m) -> matches.replay(m.group(1)));
+        get("/api/matches/([^/]+)/replay/steps", (r, m) -> matches.steps(m.group(1)));
     }
 
     /** Answers the request, or empty when no offline route matches it (the caller then answers 503). */
@@ -234,9 +268,34 @@ public final class OfflineApi {
         String query = request.param("q", "");
         int page = Math.max(1, request.intParam("page", 1));
         int perPage = Math.min(60, Math.max(1, request.intParam("per_page", 24)));
-        var data = catalog.search(query, page, perPage).stream().map(OfflineApi::cardJson).toList();
+        String lang = request.param("lang", "");
+        var data = catalog.search(query, lang, page, perPage).stream().map(OfflineApi::cardJson).toList();
         return Reply.ok(Map.of("data", data, "meta", Map.of("page", page, "per_page", perPage,
-                "total", catalog.count(query))));
+                "total", catalog.count(query, lang))));
+    }
+
+    /** Every card's name and type line in a language: {"Opt": ["Optar", "Mágica Instantânea"]}. */
+    private Reply translatedNames(String lang) {
+        Map<String, List<String>> names = catalog.translatedNames(lang);
+        // Before the first sync there is nothing to keep for a day.
+        return Reply.ok(Map.of("names", names))
+                .header("Cache-Control", names.isEmpty() ? "no-store" : "public, max-age=86400");
+    }
+
+    private Reply translations(Request request) {
+        String lang = language(request.param("lang", ""));
+        List<String> names = request.params("name");
+        if (names.size() > MAX_TRANSLATIONS) {
+            throw ApiException.invalid("name", "Ask for up to " + MAX_TRANSLATIONS + " cards at a time.");
+        }
+        return Reply.ok(Map.of("data", catalog.translations(lang, names)));
+    }
+
+    private static String language(String lang) {
+        if (!CARD_LANGUAGES.contains(lang)) {
+            throw ApiException.invalid("lang", "Cards are not kept in that language.");
+        }
+        return lang;
     }
 
     /** Every printing of one card, for the art picker: docs/API.md answers { data: Card[] }. */
@@ -276,6 +335,41 @@ public final class OfflineApi {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * A printing's image in the language the page shows cards in: the printing in it with the same art, or the
+     * printing itself where there is none or where the phone has no connection to fetch it.
+     */
+    private Reply cardImage(String scryfallId, String size, String lang) throws IOException {
+        if (!lang.isEmpty()) {
+            language(lang);
+        }
+        if ("normal".equals(size) && !lang.equals(store.setting(CARD_LANGUAGE).orElse(""))) {
+            store.setSetting(CARD_LANGUAGE, lang);
+        }
+        if (lang.isEmpty()) {
+            return cardImage(scryfallId, size);
+        }
+        Optional<String> translated = catalog.translatedPrinting(lang, scryfallId);
+        if ("large".equals(size)) {
+            String id = translated.orElse(scryfallId).toLowerCase(Locale.ROOT);
+            if (id.length() < 2) {
+                throw ApiException.notFound("Unknown card.");
+            }
+            return new Reply(302, "text/plain", new byte[0], null, new LinkedHashMap<>())
+                    .header("Location", "https://cards.scryfall.io/large/front/" + id.charAt(0) + "/" + id.charAt(1)
+                            + "/" + id + ".jpg");
+        }
+        if (translated.isPresent()) {
+            try {
+                return cardImage(translated.get(), size);
+            } catch (ApiException unavailable) {
+                // Not on the phone and not to be had now: the English card is better than none.
+            }
+        }
+        // Kept only for minutes: the translated picture may arrive with the next sync or connection.
+        return cardImage(scryfallId, size).header("Cache-Control", "public, max-age=600");
     }
 
     private Reply cardImage(String scryfallId, String size) throws IOException {
@@ -742,7 +836,7 @@ public final class OfflineApi {
         return out;
     }
 
-    private static Set<Character> colorsOf(Catalog.Card card) {
+    static Set<Character> colorsOf(Catalog.Card card) {
         Set<Character> colors = new LinkedHashSet<>();
         String raw = card.colorIdentity() == null ? "" : card.colorIdentity().toUpperCase(Locale.ROOT);
         for (char ch : raw.toCharArray()) {
@@ -753,7 +847,7 @@ public final class OfflineApi {
         return colors;
     }
 
-    private static String orderColors(Set<Character> colors) {
+    static String orderColors(Set<Character> colors) {
         StringBuilder out = new StringBuilder();
         for (String color : COLOR_ORDER) {
             if (colors.contains(color.charAt(0))) {
@@ -940,6 +1034,21 @@ public final class OfflineApi {
 
     // Tables -------------------------------------------------------------------------------------------------------
 
+    /** A match played on this phone, whose log and replay only the phone has. */
+    public boolean hasMatch(String matchId) {
+        return matches.has(matchId);
+    }
+
+    /** True for a pod drafted on the phone: its requests are answered here in both modes. */
+    public boolean hasDraft(String code) {
+        return drafts.has(code);
+    }
+
+    /** The phone's own pods, as GET /api/drafts lists them. */
+    public List<Map<String, Object>> localDrafts() {
+        return drafts.list();
+    }
+
     /** True for a table made on the phone and not closed: its requests are answered here in both modes. */
     public boolean hasTable(String code) {
         return store.table(code).filter(table -> !"closed".equals(table.status())).isPresent();
@@ -1049,6 +1158,27 @@ public final class OfflineApi {
         return Reply.created(Map.of("table", tableJson(table, false)));
     }
 
+    private static boolean tutorial(Table table) {
+        return Tutorial.FORMAT.equals(table.format());
+    }
+
+    /** A table of its own for the tutorial, with its match running. One left open closes. */
+    private Reply startTutorial() {
+        if (!engines.ready()) {
+            throw new ApiException(503, "Forge is still loading its cards. Try again in a few seconds.");
+        }
+        for (Table old : store.openTables()) {
+            if (tutorial(old)) {
+                closeTable(old);
+            }
+        }
+        Table table = store.createTable(Tutorial.TABLE_NAME, Tutorial.FORMAT, 2, Tutorial.STARTING_LIFE, null,
+                store.profile().name());
+        store.setSeat(table.code(), 1, "bot", null, "easy", Tutorial.BOT_NAME);
+        start(table);
+        return Reply.created(Map.of("table", tableJson(table, false)));
+    }
+
     private Reply closeTable(Table table) {
         journal.findOpenByTable(table.code()).ifPresent(open -> {
             journal.setStatus(open.matchId(), "abandoned");
@@ -1090,10 +1220,7 @@ public final class OfflineApi {
 
     private Reply seatBot(Table table, int seatNumber, String level) {
         requireNoOpenMatch(table);
-        String lower = level.toLowerCase(Locale.ROOT);
-        if (!BOT_NAMES.containsKey(lower)) {
-            throw ApiException.invalid("level", "Unknown bot level.");
-        }
+        String lower = botLevel(level);
         SeatRow seat = seat(table, seatNumber);
         if ("person".equals(seat.holder())) {
             throw ApiException.conflict("A person holds this seat.");
@@ -1102,9 +1229,20 @@ public final class OfflineApi {
         if (deckId == null) {
             deckId = botDeck(table);
         }
-        store.setSeat(table.code(), seatNumber, "bot", deckId, lower, BOT_NAMES.get(lower));
+        // A bot of a draft pod keeps the name it drafted under; the others are named after their level.
+        String name = "bot".equals(seat.holder()) && !BOT_NAMES.containsValue(seat.ownerName())
+                ? seat.ownerName() : BOT_NAMES.get(lower);
+        store.setSeat(table.code(), seatNumber, "bot", deckId, lower, name);
         events.changed(table.code());
         return Reply.ok(Map.of("table", tableJson(table, false), "seats", seatsJson(table)));
+    }
+
+    private static String botLevel(String level) {
+        String lower = level.toLowerCase(Locale.ROOT);
+        if (!BOT_NAMES.containsKey(lower)) {
+            throw ApiException.invalid("level", "Unknown bot level.");
+        }
+        return lower;
     }
 
     /**
@@ -1147,6 +1285,9 @@ public final class OfflineApi {
         if (!engines.ready()) {
             throw new ApiException(503, "Forge is still loading its cards. Try again in a few seconds.");
         }
+        if (tutorial(table)) {
+            return start(table, Tutorial.seats(store.profile().name()), Tutorial.SEED);
+        }
         var seats = new ArrayList<SeatSpec>();
         for (SeatRow seat : store.seats(table.code())) {
             if (seat.holder() == null || seat.deckId() == null) {
@@ -1156,8 +1297,12 @@ public final class OfflineApi {
             seats.add(new SeatSpec(person ? store.profile().name() : seat.ownerName(), person,
                     store.deckSpec(seat.deckId()), person ? null : BotLevel.valueOf(seat.botLevel().toUpperCase(Locale.ROOT))));
         }
+        return start(table, seats, random.nextLong());
+    }
+
+    private Reply start(Table table, List<SeatSpec> seats, long seed) {
         String matchId = "m_" + Long.toString(System.currentTimeMillis(), 36) + Integer.toString(random.nextInt(1 << 30), 36);
-        MatchView view = engines.engine().start(new MatchSpec(matchId, table.code(), random.nextLong(), seats,
+        MatchView view = engines.engine().start(new MatchSpec(matchId, table.code(), seed, seats,
                 table.clockSeconds()));
         store.touchTable(table.code(), null);
         events.changed(table.code());

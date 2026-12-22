@@ -1,5 +1,6 @@
 package com.manaforge.mobile.server;
 
+import com.google.gson.JsonArray;
 import com.manaforge.mobile.util.Io;
 import fi.iki.elonen.NanoHTTPD;
 
@@ -12,7 +13,6 @@ import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -63,6 +63,8 @@ public final class LocalServer extends NanoHTTPD {
     private static final long SIGN_IN_RETRY_MS = 1_000;
 
     private static final Pattern TABLE_PATH = Pattern.compile("^/api/tables/([A-Z0-9]+)(/.*)?$");
+    private static final Pattern MATCH_PATH = Pattern.compile("^/api/matches/([^/]+)(/.*)?$");
+    private static final Pattern DRAFT_PATH = Pattern.compile("^/api/drafts/([^/]+)(/.*)?$");
 
     private static final Map<String, String> TYPES = Map.ofEntries(
             Map.entry("html", "text/html; charset=utf-8"), Map.entry("js", "text/javascript; charset=utf-8"),
@@ -147,9 +149,11 @@ public final class LocalServer extends NanoHTTPD {
         // by-name image route is the server's own (it resolves the name in its catalog), so online it is proxied.
         boolean image = path.startsWith("/api/cards/") && path.endsWith("/image")
                 && !path.equals("/api/cards/image");
-        if (online.isPresent() && !image && !localTable(path)) {
+        if (online.isPresent() && !image && !localTable(path) && !localMatch(path)
+                && !localDraft(path)) {
             try {
-                return online.get().forward(request, session.getQueryParameterString());
+                Reply reply = online.get().forward(request, session.getQueryParameterString());
+                return path.equals("/api/drafts") && "GET".equals(request.method()) ? withLocalDrafts(reply) : reply;
             } catch (ConnectException | UnknownHostException | NoRouteToHostException e) {
                 // The connection went since the last check: answer from the phone instead of failing the page.
                 mode.lost();
@@ -202,13 +206,31 @@ public final class LocalServer extends NanoHTTPD {
         return matcher.matches() && offline.hasTable(matcher.group(1));
     }
 
-    private static Request request(IHTTPSession session, String path) throws IOException {
-        var query = new HashMap<String, String>();
-        for (Map.Entry<String, List<String>> entry : session.getParameters().entrySet()) {
-            if (!entry.getValue().isEmpty()) {
-                query.put(entry.getKey(), entry.getValue().get(0));
-            }
+    /** The log and the replay of a match played on the phone are the phone's too. */
+    private boolean localMatch(String path) {
+        Matcher matcher = MATCH_PATH.matcher(path);
+        return matcher.matches() && offline.hasMatch(matcher.group(1));
+    }
+
+    /** A pod drafted on the phone stays on the phone, online or not. */
+    private boolean localDraft(String path) {
+        Matcher matcher = DRAFT_PATH.matcher(path);
+        return matcher.matches() && offline.hasDraft(matcher.group(1));
+    }
+
+    /** The account's pods with the phone's own first, so that one begun offline is not lost when the server is back. */
+    private Reply withLocalDrafts(Reply reply) throws IOException {
+        JsonArray drafts = Json.GSON.toJsonTree(offline.localDrafts()).getAsJsonArray();
+        if (reply.status() != 200 || drafts.isEmpty()) {
+            return reply;
         }
+        try (InputStream in = reply.stream()) {
+            drafts.addAll(Json.object(Io.readText(in)).getAsJsonArray("drafts"));
+        }
+        return Reply.ok(Map.of("drafts", drafts));
+    }
+
+    private static Request request(IHTTPSession session, String path) throws IOException {
         String body = "";
         String length = session.getHeaders().get("content-length");
         if (length != null && Integer.parseInt(length) > 0) {
@@ -224,7 +246,8 @@ public final class LocalServer extends NanoHTTPD {
             }
             body = new String(bytes, 0, read, StandardCharsets.UTF_8);
         }
-        return new Request(session.getMethod().name(), path, query, body, new LinkedHashMap<>(session.getHeaders()));
+        return new Request(session.getMethod().name(), path, session.getParameters(), body,
+                new LinkedHashMap<>(session.getHeaders()));
     }
 
     /** The web UI's files. Unknown paths are client routes of the single-page app, so they get index.html. */

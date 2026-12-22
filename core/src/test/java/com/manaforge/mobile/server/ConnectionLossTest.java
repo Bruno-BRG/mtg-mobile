@@ -101,10 +101,16 @@ class ConnectionLossTest {
             String origin = app.store().deck(botDeck).orElseThrow().origin();
             assertTrue(origin.equals("community") || origin.equals("starter"), "bot deck origin: " + origin);
 
-            // The server comes back: the table made offline is still answered by the phone.
+            app.store().createDraft("offlinepod23", "draft", "DOM", "Dominaria", 8);
+
+            // The server comes back: the pod begun offline is listed with the account's, and the table made offline is still answered by the phone.
             server = fakeServer();
             app.setServerUrl("http://127.0.0.1:" + server.getAddress().getPort());
             assertTrue(app.online().isPresent());
+            JsonArray pods = call(base, "/api/drafts", 200).getAsJsonObject().getAsJsonArray("drafts");
+            assertEquals(2, pods.size(), "the phone's and the server's: " + pods);
+            assertEquals("waiting", call(base, "/api/drafts/offlinepod23", 200).getAsJsonObject()
+                    .getAsJsonObject("draft").get("status").getAsString());
             assertEquals(code, call(base, "/api/tables/" + code, 200).getAsJsonObject()
                     .getAsJsonObject("table").get("code").getAsString());
         }
@@ -178,6 +184,7 @@ class ConnectionLossTest {
                         : "{\"decks\":[" + summary(10, "Account Deck", "Bruno") + "]}");
                 case "/api/decks/10" -> send(exchange, 200, detail(10, "Account Deck", "Shock"));
                 case "/api/decks/20" -> send(exchange, 200, detail(20, "Alice's Elves", "Llanowar Elves"));
+                case "/api/drafts" -> send(exchange, 200, "{\"drafts\":[{\"code\":\"serverpod234\"}]}");
                 case "/api/mobile/catalog" -> send(exchange, 200, "{\"cards\":[],\"next_after\":null,\"latest_id\":0}");
                 default -> send(exchange, 404, "{\"message\":\"Not found\"}");
             }
