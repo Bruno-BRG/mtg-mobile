@@ -1018,6 +1018,9 @@ public final class OfflineApi {
                             : record.seats().get(record.winnerSeat()).name());
                     return last;
                 }).orElse(null));
+        // Nobody else can reach a table on the phone, so nobody watches it either.
+        out.put("watching", false);
+        out.put("watchers", List.of());
         out.put("invite_token", null);
         return out;
     }

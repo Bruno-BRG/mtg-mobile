@@ -1,5 +1,6 @@
 package com.manaforge.mobile.server;
 
+import com.google.gson.JsonObject;
 import com.manaforge.mobile.MobileApp;
 import com.manaforge.mobile.images.ImageDownloader;
 import com.manaforge.mobile.sync.SyncService;
@@ -64,6 +65,7 @@ public final class MobileApi {
                 app.images().pause();
                 yield Reply.ok(status());
             }
+            case "POST turn-alert" -> Reply.ok(Map.of("allowed", turnAlert(request)));
             case "POST sync" -> Reply.ok(Map.of("result", app.sync().run(), "status", status()));
             case "POST update/check" -> {
                 app.updates().check();
@@ -75,6 +77,42 @@ public final class MobileApi {
             }
             default -> null;
         });
+    }
+
+    /**
+     * The page's "your turn" alert (resources/js/lib/turnAlerts.ts in mtg). The page follows the match and says when;
+     * the phone only shows. allow asks the person first; every event answers whether alerts are allowed.
+     */
+    private boolean turnAlert(Request request) throws IOException {
+        var phone = app.platform();
+        var body = request.json();
+        String event = Json.string(body, "event", "");
+        switch (event) {
+            case "allow" -> {
+                try {
+                    return phone.askForTurnAlerts();
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            case "watch" -> phone.watchMatch(page(body));
+            case "show" -> phone.showTurnAlert(
+                    Json.string(body, "title", "ManaForge"), Json.string(body, "text", ""), page(body));
+            case "clear" -> phone.clearTurnAlert();
+            case "stop" -> phone.stopWatchingMatch();
+            default -> throw ApiException.invalid("event", "Unknown event.");
+        }
+        return phone.turnAlertsAllowed();
+    }
+
+    /** A page of this app, never another address. */
+    private static String page(JsonObject body) {
+        String path = Json.string(body, "path", "");
+        if (!path.startsWith("/") || path.startsWith("//")) {
+            throw ApiException.invalid("path", "Must be a page of the app.");
+        }
+        return path;
     }
 
     private Reply shell() throws IOException {

@@ -19,16 +19,18 @@ public final class ManaForgeApplication extends Application {
 
     private final CompletableFuture<MobileApp> app = new CompletableFuture<>();
     private volatile String stage = "Starting…";
+    private TurnAlerts turnAlerts;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        turnAlerts = new TurnAlerts(this);
         new Thread(null, () -> {
             try {
                 long began = System.nanoTime();
                 var forgeDir = ForgeAssets.ensure(this, message -> stage = message);
                 stage = "Opening your decks…";
-                var started = new MobileApp(new AndroidPlatform(this, forgeDir), ForgeRevision.current());
+                var started = new MobileApp(new AndroidPlatform(this, forgeDir, turnAlerts), ForgeRevision.current());
                 Log.i(TAG, "Ready on " + started.url() + " in " + (System.nanoTime() - began) / 1_000_000 + " ms");
                 app.complete(started);
             } catch (Throwable failure) {
@@ -40,6 +42,10 @@ public final class ManaForgeApplication extends Application {
 
     CompletableFuture<MobileApp> app() {
         return app;
+    }
+
+    TurnAlerts turnAlerts() {
+        return turnAlerts;
     }
 
     String stage() {

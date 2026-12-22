@@ -32,10 +32,12 @@ final class AndroidPlatform implements Platform {
 
     private final Context context;
     private final File forgeDir;
+    private final TurnAlerts turnAlerts;
 
-    AndroidPlatform(Context context, File forgeDir) {
+    AndroidPlatform(Context context, File forgeDir, TurnAlerts turnAlerts) {
         this.context = context.getApplicationContext();
         this.forgeDir = forgeDir;
+        this.turnAlerts = turnAlerts;
         // Earlier versions copied the catalog to the cache and then to files; drop that 27 MB leftover.
         File stale = new File(this.context.getCacheDir(), "catalog-bundled.sqlite");
         if (stale.isFile()) {
@@ -127,6 +129,36 @@ final class AndroidPlatform implements Platform {
                 changed.run();
             }
         });
+    }
+
+    @Override
+    public boolean turnAlertsAllowed() {
+        return turnAlerts.allowed();
+    }
+
+    @Override
+    public boolean askForTurnAlerts() throws InterruptedException {
+        return turnAlerts.ask();
+    }
+
+    @Override
+    public void watchMatch(String path) {
+        turnAlerts.watch(path);
+    }
+
+    @Override
+    public void stopWatchingMatch() {
+        turnAlerts.stopWatching();
+    }
+
+    @Override
+    public void showTurnAlert(String title, String text, String path) {
+        turnAlerts.show(title, text, path);
+    }
+
+    @Override
+    public void clearTurnAlert() {
+        turnAlerts.clear();
     }
 
     @Override

@@ -99,7 +99,7 @@ public final class MainActivity extends Activity {
             String path = requestedPath(getIntent());
             // Each request is taken once: a sign-in code must not be sent again when the activity comes back.
             setIntent(new Intent());
-            if (web.getUrl() == null || path != null) {
+            if (web.getUrl() == null || (path != null && !isOpen(app, path))) {
                 currentUrl = app.url() + (path == null ? "" : path.substring(1));
                 web.loadUrl(currentUrl);
             }
@@ -107,6 +107,11 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException failure) {
             splash.setText("ManaForge could not start.\n\n" + failure.getCause());
         }
+    }
+
+    /** A turn alert opens the page of its match, which is usually still there and must not load again. */
+    private boolean isOpen(MobileApp app, String path) {
+        return (app.url() + path.substring(1)).equals(web.getUrl());
     }
 
     /**
@@ -248,6 +253,32 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        turnAlerts().onScreen(this);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!isFinishing()) {
+            turnAlerts().offScreen();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == TurnAlerts.PERMISSION_REQUEST) {
+            turnAlerts().answered();
+        }
+    }
+
+    private TurnAlerts turnAlerts() {
+        return ((ManaForgeApplication) getApplication()).turnAlerts();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
@@ -273,6 +304,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // The page goes with the screen, and with it whoever would say that the match waits.
+        turnAlerts().stopWatching();
         web.destroy();
         super.onDestroy();
     }

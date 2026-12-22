@@ -40,6 +40,26 @@ public interface Platform {
     /** Calls back whenever the device's network comes, goes or changes. The desktop runner has no such signal. */
     default void watchNetwork(Runnable changed) {}
 
+    /** Whether the device shows the app's "your turn" notifications. The desktop runner has none. */
+    default boolean turnAlertsAllowed() {
+        return false;
+    }
+
+    /** Asks the person to allow them, waits for the answer and says whether they are allowed now. */
+    default boolean askForTurnAlerts() throws InterruptedException {
+        return false;
+    }
+
+    /** A match is open on this page of the app: keep it connected when the app leaves the screen. */
+    default void watchMatch(String path) {}
+
+    default void stopWatchingMatch() {}
+
+    /** Says that the table waits, unless the app is on screen. A tap opens the page. */
+    default void showTurnAlert(String title, String text, String path) {}
+
+    default void clearTurnAlert() {}
+
     /** Opens a SQLite file. Android overrides this with the system SQLite. */
     default SqlDriver openDatabase(File file) {
         return new JdbcDriver(file);

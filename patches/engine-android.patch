@@ -94,7 +94,7 @@ index a91d8b1..7aa3de6 100644
 +        LOG.log(EngineLog.ERROR, "Match " + matchId + " stopped", failure);
      }
  
-     /** One error view per seat, for a match that stopped before projecting a board. Called under the monitor. */
+     /** Where a viewer's view sits in a published set: the seat itself, or after the last seat for a spectator. */
 @@ -952,7 +952,7 @@ final class MatchRuntime {
          try {
              journal.setStatus(matchId, ERROR);
