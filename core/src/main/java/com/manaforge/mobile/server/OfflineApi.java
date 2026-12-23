@@ -269,7 +269,7 @@ public final class OfflineApi {
         int page = Math.max(1, request.intParam("page", 1));
         int perPage = Math.min(60, Math.max(1, request.intParam("per_page", 24)));
         String lang = request.param("lang", "");
-        var data = catalog.search(query, lang, page, perPage).stream().map(OfflineApi::cardJson).toList();
+        var data = catalog.search(query, lang, page, perPage).stream().map(OfflineApi::foundJson).toList();
         return Reply.ok(Map.of("data", data, "meta", Map.of("page", page, "per_page", perPage,
                 "total", catalog.count(query, lang))));
     }
@@ -320,7 +320,8 @@ public final class OfflineApi {
         return cardImage(found.scryfallId(), size);
     }
 
-    /** An exact name ignoring case, or the card whose front face is that name ("Fire" for "Fire // Ice"). */
+    /** An exact name ignoring case, the card whose front face is that name ("Fire" for "Fire // Ice"), or
+     * the printing that carries it instead of the card's own ("Pain Box"). */
     private Optional<Catalog.Card> cardByName(String wanted) {
         Optional<Catalog.Card> exact = catalog.byName(wanted);
         if (exact.isPresent()) {
@@ -334,7 +335,7 @@ public final class OfflineApi {
                 return Optional.of(card);
             }
         }
-        return Optional.empty();
+        return catalog.findForImport(wanted);
     }
 
     /**
@@ -384,6 +385,15 @@ public final class OfflineApi {
         } catch (ImageCache.Unreachable e) {
             throw new ApiException(502, "Scryfall cannot be reached to download this image.");
         }
+    }
+
+    /** A search result: the card, with the name its printing carries when that is what matched. */
+    private static Map<String, Object> foundJson(Catalog.Found found) {
+        Map<String, Object> out = cardJson(found.card());
+        if (found.alias() != null) {
+            out.put("flavor_name", found.alias());
+        }
+        return out;
     }
 
     static Map<String, Object> cardJson(Catalog.Card card) {
