@@ -13,6 +13,7 @@ import com.manaforge.mobile.store.AppStore;
 import com.manaforge.mobile.store.Catalog;
 import com.manaforge.mobile.store.Db;
 import com.manaforge.mobile.store.SqliteMatchJournal;
+import com.manaforge.mobile.sync.AliasUpdater;
 import com.manaforge.mobile.sync.CatalogUpdater;
 import com.manaforge.mobile.sync.RemoteClient;
 import com.manaforge.mobile.sync.SyncService;
@@ -116,7 +117,7 @@ public final class MobileApp implements AutoCloseable {
         remote = new RemoteClient(this::serverUrl, () -> proxy.sessionCookie());
         updates = new UpdateChecker(remote, platform.appVersionCode());
         sync = new SyncService(store, remote, updates, new CatalogUpdater(catalog, store, remote),
-                new TranslationUpdater(catalog, store, remote));
+                new TranslationUpdater(catalog, store, remote), new AliasUpdater(catalog, remote));
         sessionCookie = store.setting("session.cookie").orElse(null);
         if (sessionCookie != null) {
             proxy.rememberCookie(sessionCookie);

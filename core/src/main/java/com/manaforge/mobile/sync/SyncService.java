@@ -34,16 +34,18 @@ public final class SyncService {
     private final UpdateChecker updates;
     private final CatalogUpdater catalog;
     private final TranslationUpdater translations;
+    private final AliasUpdater aliases;
     private volatile boolean running;
     private volatile Result last;
 
     public SyncService(AppStore store, RemoteClient remote, UpdateChecker updates, CatalogUpdater catalog,
-            TranslationUpdater translations) {
+            TranslationUpdater translations, AliasUpdater aliases) {
         this.store = store;
         this.remote = remote;
         this.updates = updates;
         this.catalog = catalog;
         this.translations = translations;
+        this.aliases = aliases;
         this.last = store.setting("sync.last").map(json -> com.manaforge.mobile.server.Json.read(json, Result.class))
                 .orElse(null);
     }
@@ -102,6 +104,11 @@ public final class SyncService {
             translations.update();
         } catch (IOException e) {
             parts.add("card translations not updated (" + e.getMessage() + ")");
+        }
+        try {
+            aliases.update();
+        } catch (IOException e) {
+            parts.add("alternative card names not updated (" + e.getMessage() + ")");
         }
         try {
             UpdateChecker.Check check = updates.check();

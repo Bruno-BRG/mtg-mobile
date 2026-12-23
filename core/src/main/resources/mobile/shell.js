@@ -142,6 +142,7 @@
         [/(\d+) removed/, "$1 removidos"],
         [/catalog not updated/, "catálogo não atualizado"],
         [/card translations not updated/, "traduções dos cards não atualizadas"],
+        [/alternative card names not updated/, "nomes alternativos dos cards não atualizados"],
         [/update (\S+) available/, "atualização $1 disponível"],
         [/no update information/, "sem informação de atualização"],
     ];

@@ -16,6 +16,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The card catalog on the phone: the same `cards` table the server imports from Scryfall (one row per printing), in
@@ -40,6 +42,15 @@ public final class Catalog implements PrintingIndex {
 
     /** A card, or one face of a two-faced card, as printed in another language, by its English name. */
     public record Translation(String name, String printedName, String typeLine, String oracleText) {}
+
+    /** A name a printing carries instead of the card's own ("Pain Box" is Darksteel Forge), and that printing's id. */
+    public record Alias(String alias, String name, String scryfallId) {}
+
+    /** A card found by a name search, and the name a printing carries when that is what matched, else null. */
+    public record Found(Card card, String alias) {}
+
+    /** An ellipsis as Scryfall ("Things..."), Forge ("Things . . .") or a keyboard ("Things…") writes it. */
+    private static final Pattern ELLIPSIS = Pattern.compile("\\s*(?:…|\\.\\s?\\.\\s?\\.)");
 
     private final Db db;
     private final AtomicLong version = new AtomicLong();
@@ -69,7 +80,9 @@ public final class Catalog implements PrintingIndex {
                 + "name TEXT NOT NULL, printed_name TEXT NOT NULL, search_name TEXT NOT NULL, type_line TEXT, "
                 + "oracle_text TEXT, PRIMARY KEY (lang, lower_name));\n"
                 + "CREATE TABLE IF NOT EXISTS translated_printings (lang TEXT NOT NULL, scryfall_id TEXT NOT NULL, "
-                + "translated_id TEXT NOT NULL, PRIMARY KEY (lang, scryfall_id));\n");
+                + "translated_id TEXT NOT NULL, PRIMARY KEY (lang, scryfall_id));\n"
+                + "CREATE TABLE IF NOT EXISTS card_name_aliases (lower_alias TEXT NOT NULL PRIMARY KEY, "
+                + "alias TEXT NOT NULL, name TEXT NOT NULL, scryfall_id TEXT);\n");
     }
 
     /**
@@ -237,6 +250,29 @@ public final class Catalog implements PrintingIndex {
         return printings;
     }
 
+    /** Replaces the names printings carry instead of the card's own with these. */
+    public void replaceAliases(List<Alias> aliases) {
+        db.transaction(() -> {
+            db.update("DELETE FROM card_name_aliases");
+            for (Alias alias : aliases) {
+                db.update("INSERT OR IGNORE INTO card_name_aliases (lower_alias, alias, name, scryfall_id) "
+                        + "VALUES (?, ?, ?, ?)", plain(alias.alias()), alias.alias(), alias.name(), alias.scryfallId());
+            }
+        });
+    }
+
+    /** The printing that carries this name instead of the card's own, or the card's first printing without it. */
+    public Optional<Card> byAlias(String name) {
+        Optional<Alias> alias = db.one("SELECT alias, name, scryfall_id FROM card_name_aliases WHERE lower_alias = ?",
+                row -> new Alias(row.getString(1), row.getString(2), row.getString(3)), plain(name));
+        if (alias.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<Card> printing = alias.get().scryfallId() == null ? Optional.empty()
+                : byScryfallId(alias.get().scryfallId());
+        return printing.isPresent() ? printing : findOwnName(alias.get().name());
+    }
+
     /** Lower case without accents, so "magica" finds "Mágica". */
     private static String plain(String text) {
         return Normalizer.normalize(nameKey(text), Normalizer.Form.NFD).replaceAll("\\p{M}", "");
@@ -295,12 +331,33 @@ public final class Catalog implements PrintingIndex {
                 Catalog::card, lowerName, likeEscape(lowerName) + " // %");
     }
 
-    /** The printing a deck import means by a name: its own name or the front face of a double-faced card. */
+    /**
+     * The printing a deck import means by a name: its own name, the front face of a double-faced card, or a name the
+     * printing carries instead.
+     */
     public Optional<Card> findForImport(String name) {
+        Optional<Card> own = findOwnName(name);
+        return own.isPresent() ? own : byAlias(name);
+    }
+
+    private Optional<Card> findOwnName(String name) {
         String lowerName = name.toLowerCase(Locale.ROOT).strip();
-        return db.one("SELECT " + COLUMNS + " FROM cards WHERE LOWER(name) = ? OR LOWER(name) LIKE ? ESCAPE '!' "
+        String dotted = dotted(lowerName);
+        String spaced = spaced(lowerName);
+        return db.one("SELECT " + COLUMNS + " FROM cards WHERE LOWER(name) IN (?, ?) "
+                        + "OR LOWER(name) LIKE ? ESCAPE '!' OR LOWER(name) LIKE ? ESCAPE '!' "
                         + "ORDER BY CASE WHEN LOWER(type_line) IN ('card', 'stickers', 'emblem', 'hero') THEN 1 ELSE 0 END, id LIMIT 1",
-                Catalog::card, lowerName, likeEscape(lowerName) + " // %");
+                Catalog::card, dotted, spaced, likeEscape(dotted) + " // %", likeEscape(spaced) + " // %");
+    }
+
+    /** The name with Scryfall's ellipsis: "All Good Things . . ." is "All Good Things...". */
+    private static String dotted(String name) {
+        return ELLIPSIS.matcher(name).replaceAll("...");
+    }
+
+    /** The name with Forge's ellipsis: "All Good Things..." is "All Good Things . . .". */
+    private static String spaced(String name) {
+        return ELLIPSIS.matcher(name).replaceAll(" . . .");
     }
 
     private static String likeEscape(String text) {
@@ -328,26 +385,52 @@ public final class Catalog implements PrintingIndex {
 
     /** Cards whose name contains the query, names that start with it first. One printing per name. */
     public List<Card> search(String query, int page, int perPage) {
-        return search(query, "", page, perPage);
+        return search(query, "", page, perPage).stream().map(Found::card).collect(Collectors.toList());
     }
 
-    /** The same search, which also finds a card by its printed name in lang ("" for English alone). */
-    public List<Card> search(String query, String lang, int page, int perPage) {
+    /**
+     * The same search, which also finds a card by its printed name in lang ("" for English alone). A card that only a
+     * printing's name matches is that printing, with the name.
+     */
+    public List<Found> search(String query, String lang, int page, int perPage) {
         String text = searchText(query);
-        return db.query("SELECT " + COLUMNS + " FROM cards WHERE id IN (SELECT MIN(id) FROM cards WHERE " + NAMED
+        List<Card> cards = db.query("SELECT " + COLUMNS + " FROM cards WHERE id IN (SELECT MIN(id) FROM cards WHERE " + NAMED
                         + " GROUP BY name) ORDER BY (name LIKE ?) DESC, name LIMIT ? OFFSET ?",
-                Catalog::card, "%" + text + "%", lang, "%" + plain(text) + "%", text + "%", perPage,
+                Catalog::card, "%" + dotted(text) + "%", "%" + spaced(text) + "%", lang, "%" + plain(text) + "%",
+                "%" + plain(text) + "%", "%" + plain(text) + "%", text + "%", perPage,
                 Math.max(0, page - 1) * perPage);
+        List<Found> found = new ArrayList<>();
+        for (Card card : cards) {
+            found.add(nameKey(dotted(card.name())).contains(nameKey(dotted(text))) ? new Found(card, null)
+                    : matchedPrinting(card, text));
+        }
+        return found;
+    }
+
+    /** The printing of the card whose own name matched, the shortest name first as the closest to what was typed. */
+    private Found matchedPrinting(Card card, String text) {
+        return db.one("SELECT a.scryfall_id, a.alias FROM card_name_aliases a JOIN cards c "
+                                + "ON c.scryfall_id = a.scryfall_id WHERE c.name = ? AND a.lower_alias LIKE ? "
+                                + "ORDER BY LENGTH(a.alias), a.alias LIMIT 1",
+                        row -> new Alias(row.getString(2), card.name(), row.getString(1)), card.name(),
+                        "%" + plain(text) + "%")
+                .flatMap(alias -> byScryfallId(alias.scryfallId()).map(printing -> new Found(printing, alias.alias())))
+                .orElseGet(() -> new Found(card, null));
     }
 
     public int count(String query, String lang) {
         String text = searchText(query);
-        return db.one("SELECT COUNT(DISTINCT name) FROM cards WHERE " + NAMED, row -> row.getInt(1), "%" + text + "%",
-                lang, "%" + plain(text) + "%").orElse(0);
+        return db.one("SELECT COUNT(DISTINCT name) FROM cards WHERE " + NAMED, row -> row.getInt(1),
+                "%" + dotted(text) + "%", "%" + spaced(text) + "%", lang, "%" + plain(text) + "%",
+                "%" + plain(text) + "%", "%" + plain(text) + "%").orElse(0);
     }
 
-    private static final String NAMED = "(name LIKE ? OR name COLLATE NOCASE IN (SELECT t.name FROM card_translations t "
-            + "WHERE t.lang = ? AND t.search_name LIKE ?))";
+    private static final String NAMED = "(name LIKE ? OR name LIKE ? OR name COLLATE NOCASE IN (SELECT t.name FROM card_translations t "
+            + "WHERE t.lang = ? AND t.search_name LIKE ?) "
+            + "OR name COLLATE NOCASE IN (SELECT a.name FROM card_name_aliases a WHERE a.lower_alias LIKE ?) "
+            // The printing itself, for a name that is only one face of the card.
+            + "OR name IN (SELECT p.name FROM card_name_aliases a JOIN cards p ON p.scryfall_id = a.scryfall_id "
+            + "WHERE a.lower_alias LIKE ?))";
 
     private static String searchText(String query) {
         return query.strip().replace("%", "").replace("_", "");
