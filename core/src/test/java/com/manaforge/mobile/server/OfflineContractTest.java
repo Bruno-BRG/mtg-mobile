@@ -110,6 +110,21 @@ class OfflineContractTest {
         catalogDb.close();
     }
 
+    /** The web UI shows its presentation for people without an account when there is no user; offline there always is. */
+    @Test
+    void aPhoneThatNeverSignedInStillHasItsOwnProfileOffline() throws Exception {
+        JsonObject user = json(api.handle(request("GET", "/api/auth/me", Map.of())).orElseThrow())
+                .getAsJsonObject("user");
+        assertEquals("Player", user.get("name").getAsString());
+
+        for (String path : List.of("/api/tables", "/api/decks", "/api/drafts")) {
+            assertEquals(200, api.handle(request("GET", path, Map.of())).orElseThrow().status(), path);
+        }
+        api.handle(request("POST", "/api/auth/logout", Map.of()));
+        assertFalse(json(api.handle(request("GET", "/api/auth/me", Map.of())).orElseThrow()).get("user").isJsonNull(),
+                "signing out offline keeps the phone's profile");
+    }
+
     @Test
     void printingsAnswerTheServerShapeWithData() throws Exception {
         Reply reply = api.handle(request("GET", "/api/cards/shock-1/printings", Map.of())).orElseThrow();
