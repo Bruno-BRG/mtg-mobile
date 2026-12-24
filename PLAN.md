@@ -156,7 +156,7 @@ Celulares compridos (20:9, 21:9), tablets (4:3, 16:10) e dobráveis (quase quadr
 
 ## Fase 8. MVP: entrega
 
-- [ ] Assinatura de release (keystore fora do repositório) e versão `1.0.0`
+- [x] Assinatura de release: a chave nasce no workflow `Criar chave de assinatura` e fica só nos Secrets do GitHub; o workflow `Publicar APK` assina e publica com as notas de `RELEASE_NOTES.md`
 - [ ] Ícone, splash e nome do app
 - [ ] Tela de primeira abertura: nome do jogador, servidor, baixar imagens
 - [ ] Decks iniciais offline (os starters do `mtg`) para quem nunca conectou
