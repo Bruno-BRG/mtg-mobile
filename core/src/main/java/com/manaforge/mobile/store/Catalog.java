@@ -389,22 +389,51 @@ public final class Catalog implements PrintingIndex {
     }
 
     /**
-     * The same search, which also finds a card by its printed name in lang ("" for English alone). A card that only a
-     * printing's name matches is that printing, with the name.
+     * The same search, which also finds a card by its printed name in lang ("" for English alone) and reads filters
+     * such as "t:dragon" (see {@link CardQuery}); filters alone list the most reprinted cards first, as on the server.
+     * A card that only a printing's name matches is that printing, with the name.
      */
     public List<Found> search(String query, String lang, int page, int perPage) {
-        String text = searchText(query);
-        List<Card> cards = db.query("SELECT " + COLUMNS + " FROM cards WHERE id IN (SELECT MIN(id) FROM cards WHERE " + NAMED
-                        + " GROUP BY name) ORDER BY (name LIKE ?) DESC, name LIMIT ? OFFSET ?",
-                Catalog::card, "%" + dotted(text) + "%", "%" + spaced(text) + "%", lang, "%" + plain(text) + "%",
-                "%" + plain(text) + "%", "%" + plain(text) + "%", text + "%", perPage,
-                Math.max(0, page - 1) * perPage);
+        CardQuery parsed = CardQuery.parse(query.strip());
+        String text = searchText(parsed.name());
+        var args = new ArrayList<Object>();
+        String matching = matching(parsed, text, lang, args);
+        String order;
+        if (text.isEmpty() && !parsed.conditions().isEmpty()) {
+            order = "printed.printings DESC, ";
+        } else {
+            order = "(name LIKE ?) DESC, ";
+            args.add(text + "%");
+        }
+        args.add(perPage);
+        args.add(Math.max(0, page - 1) * perPage);
+        List<Card> cards = db.query("SELECT " + COLUMNS + matching + " ORDER BY " + order + "name LIMIT ? OFFSET ?",
+                Catalog::card, args.toArray());
         List<Found> found = new ArrayList<>();
         for (Card card : cards) {
             found.add(nameKey(dotted(card.name())).contains(nameKey(dotted(text))) ? new Found(card, null)
                     : matchedPrinting(card, text));
         }
         return found;
+    }
+
+    /** The FROM and WHERE that read the first printing of each card a query means, adding their arguments. */
+    private static String matching(CardQuery query, String text, String lang, List<Object> args) {
+        String named = "";
+        if (!text.isEmpty()) {
+            named = " WHERE " + NAMED;
+            args.addAll(List.of("%" + dotted(text) + "%", "%" + spaced(text) + "%", lang, "%" + plain(text) + "%",
+                    "%" + plain(text) + "%", "%" + plain(text) + "%"));
+        }
+        var sql = new StringBuilder(" FROM cards JOIN (SELECT MIN(id) AS first_id, COUNT(*) AS printings FROM cards")
+                .append(named).append(" GROUP BY name) printed ON id = printed.first_id");
+        if (!query.conditions().isEmpty()) {
+            sql.append(" WHERE LOWER(type_line) NOT IN ('card', 'stickers', 'emblem', 'hero') "
+                    + "AND LOWER(type_line) NOT LIKE '%token%'");
+            query.conditions().forEach(condition -> sql.append(" AND ").append(condition));
+            args.addAll(query.args());
+        }
+        return sql.toString();
     }
 
     /** The printing of the card whose own name matched, the shortest name first as the closest to what was typed. */
@@ -419,10 +448,10 @@ public final class Catalog implements PrintingIndex {
     }
 
     public int count(String query, String lang) {
-        String text = searchText(query);
-        return db.one("SELECT COUNT(DISTINCT name) FROM cards WHERE " + NAMED, row -> row.getInt(1),
-                "%" + dotted(text) + "%", "%" + spaced(text) + "%", lang, "%" + plain(text) + "%",
-                "%" + plain(text) + "%", "%" + plain(text) + "%").orElse(0);
+        CardQuery parsed = CardQuery.parse(query.strip());
+        var args = new ArrayList<Object>();
+        String matching = matching(parsed, searchText(parsed.name()), lang, args);
+        return db.one("SELECT COUNT(*)" + matching, row -> row.getInt(1), args.toArray()).orElse(0);
     }
 
     private static final String NAMED = "(name LIKE ? OR name LIKE ? OR name COLLATE NOCASE IN (SELECT t.name FROM card_translations t "
