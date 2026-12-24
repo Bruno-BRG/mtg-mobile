@@ -26,6 +26,8 @@ final class OfflineMatches {
     /** The replays kept ready in memory; the phone has less of it than the server. */
     private static final int KEPT = 2;
     private static final int SEAT = 0;
+    /** The size of a level, as on the server. */
+    private static final int XP_PER_LEVEL = 500;
     private static final String FINISHED = "finished";
 
     private final AppStore store;
@@ -49,6 +51,46 @@ final class OfflineMatches {
             journal.find(matchId).ifPresent(record -> matches.add(summary(record)));
         }
         return Reply.ok(Map.of("matches", matches));
+    }
+
+    /** The level from the matches played on this phone. The account counts its own matches, so the scope says device. */
+    Reply progress() {
+        return Reply.ok(progressJson(store.played()));
+    }
+
+    /** What a finished match gave, as GET /api/matches/{id}/progress of the server. */
+    Reply progress(String matchId) {
+        String result = result(journal.find(matchId)
+                .orElseThrow(() -> ApiException.notFound("No match of yours has that id.")));
+        int gained = switch (result) {
+            case "won" -> AppStore.Played.XP_WON;
+            case "lost" -> AppStore.Played.XP_LOST;
+            case "draw" -> AppStore.Played.XP_DRAWN;
+            default -> throw ApiException.conflict("A match gives experience once it is over.");
+        };
+        AppStore.Played played = store.played();
+        var out = new LinkedHashMap<String, Object>();
+        out.put("gained", gained);
+        out.put("leveled_up", level(played.xp() - gained) < level(played.xp()));
+        out.put("progress", progressJson(played));
+        return Reply.ok(out);
+    }
+
+    private static Map<String, Object> progressJson(AppStore.Played played) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("scope", "device");
+        out.put("level", level(played.xp()));
+        out.put("xp", played.xp());
+        out.put("xp_in_level", played.xp() % XP_PER_LEVEL);
+        out.put("xp_for_next", XP_PER_LEVEL);
+        out.put("won", played.won());
+        out.put("lost", played.lost());
+        out.put("drawn", played.drawn());
+        return out;
+    }
+
+    private static int level(long xp) {
+        return (int) (xp / XP_PER_LEVEL) + 1;
     }
 
     Reply log(String matchId) {

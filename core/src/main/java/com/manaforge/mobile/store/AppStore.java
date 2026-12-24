@@ -440,6 +440,27 @@ public final class AppStore {
                 row -> row.getLong("deck_id"), limit);
     }
 
+    /** What the matches played on this phone add up to. */
+    public record Played(int won, int lost, int drawn) {
+
+        /** The experience a match gives, as the server's JdbcMatchJournal counts it. */
+        public static final int XP_WON = 120;
+        public static final int XP_DRAWN = 70;
+        public static final int XP_LOST = 50;
+
+        public long xp() {
+            return (long) won * XP_WON + (long) lost * XP_LOST + (long) drawn * XP_DRAWN;
+        }
+    }
+
+    /** Every finished match on this phone, not only the ones a history lists. The player always sat in seat 0. */
+    public Played played() {
+        return db.one("SELECT COUNT(CASE WHEN winner_seat = 0 THEN 1 END) AS won, "
+                + "COUNT(CASE WHEN winner_seat > 0 THEN 1 END) AS lost, "
+                + "COUNT(CASE WHEN winner_seat IS NULL THEN 1 END) AS drawn FROM matches WHERE status = 'finished'",
+                row -> new Played(row.getInt("won"), row.getInt("lost"), row.getInt("drawn"))).orElseThrow();
+    }
+
     public Optional<Table> table(String code) {
         return db.one("SELECT * FROM game_tables WHERE code = ?", AppStore::table, code);
     }
