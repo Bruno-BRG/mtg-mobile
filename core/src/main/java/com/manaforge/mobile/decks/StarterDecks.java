@@ -28,6 +28,9 @@ public final class StarterDecks {
             new Starter("commander-animar.txt", "Animar, Soul of Elements", "commander"),
             new Starter("commander-atraxa-superfriends.txt", "Atraxa Superfriends", "commander"));
 
+    /** The ready decks "Play now" gives someone who has none: creatures and burn, nothing to combine or to count. */
+    public static final List<String> FIRST = List.of("Mono Red Burn", "Mono Green Ramp", "White Weenie", "Tokens");
+
     private StarterDecks() {}
 
     public static String text(String file) {

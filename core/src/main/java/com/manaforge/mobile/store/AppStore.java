@@ -432,6 +432,14 @@ public final class AppStore {
                 limit);
     }
 
+    /** The decks the player sat down with, the table used last first, each once. */
+    public List<Long> lastDecks(int limit) {
+        return db.query("SELECT s.deck_id FROM table_seats s JOIN game_tables t ON t.code = s.table_code "
+                + "WHERE s.holder = 'person' AND s.deck_id IS NOT NULL "
+                + "GROUP BY s.deck_id ORDER BY MAX(t.updated_at) DESC, MAX(t.id) DESC LIMIT ?",
+                row -> row.getLong("deck_id"), limit);
+    }
+
     public Optional<Table> table(String code) {
         return db.one("SELECT * FROM game_tables WHERE code = ?", AppStore::table, code);
     }

@@ -107,6 +107,53 @@ class OfflineMatchTest {
     }
 
     @Test
+    void playNowStartsAMatchWithAReadyDeckThenWithTheLastOneUsed() throws Exception {
+        try (MobileApp app = start()) {
+            String base = app.url();
+            // A new phone has only the bundled decks: a ready one is named, and the button takes that one.
+            assertEquals("Mono Red Burn", quickDeck(base));
+            String code = call(base, "POST", "/api/play", "{}", 201).getAsJsonObject().getAsJsonObject("table")
+                    .get("code").getAsString();
+            JsonObject detail = call(base, "GET", "/api/tables/" + code, null, 200).getAsJsonObject();
+            assertEquals("Mono Red Burn",
+                    detail.getAsJsonArray("seats").get(0).getAsJsonObject().get("deck_name").getAsString());
+            assertTrue(detail.getAsJsonArray("seats").get(1).getAsJsonObject().get("is_bot").getAsBoolean());
+            assertNotNull(waitForOurPrompt(base, code).get("prompt"), "the match is already running");
+
+            // The deck used last wins, and a deck of the player's own that cannot start a match is passed over.
+            JsonArray decks = call(base, "GET", "/api/decks", null, 200).getAsJsonObject().getAsJsonArray("decks");
+            long atraxa = 0;
+            for (JsonElement entry : decks) {
+                JsonObject deck = entry.getAsJsonObject().getAsJsonObject("deck");
+                if ("Atraxa Superfriends".equals(deck.get("name").getAsString())) {
+                    atraxa = deck.get("id").getAsLong();
+                }
+            }
+            String second = call(base, "POST", "/api/play", "{\"deck_id\":" + atraxa + "}", 201).getAsJsonObject()
+                    .getAsJsonObject("table").get("code").getAsString();
+            assertEquals(40, call(base, "GET", "/api/tables/" + second, null, 200).getAsJsonObject()
+                    .getAsJsonObject("table").get("starting_life").getAsInt());
+            assertEquals("Atraxa Superfriends", quickDeck(base));
+
+            call(base, "POST", "/api/decks", "{\"name\":\"Empty\",\"format\":\"casual\"}", 201);
+            assertEquals("Atraxa Superfriends", quickDeck(base));
+
+            // A start the engine refuses leaves no table behind.
+            long empty = call(base, "GET", "/api/decks", null, 200).getAsJsonObject().getAsJsonArray("decks").get(0)
+                    .getAsJsonObject().getAsJsonObject("deck").get("id").getAsLong();
+            int open = call(base, "GET", "/api/tables", null, 200).getAsJsonObject().getAsJsonArray("tables").size();
+            call(base, "POST", "/api/play", "{\"deck_id\":" + empty + "}", 422);
+            assertEquals(open,
+                    call(base, "GET", "/api/tables", null, 200).getAsJsonObject().getAsJsonArray("tables").size());
+        }
+    }
+
+    private String quickDeck(String base) throws Exception {
+        return call(base, "GET", "/api/play", null, 200).getAsJsonObject().getAsJsonObject("deck")
+                .getAsJsonObject("deck").get("name").getAsString();
+    }
+
+    @Test
     void theTutorialStartsItsOwnMatchAndStaysOutOfTheLobby() throws Exception {
         try (MobileApp app = start()) {
             String base = app.url();

@@ -6,6 +6,7 @@ import com.manaforge.engine.api.EngineExceptions;
 import com.manaforge.engine.api.EngineTypes.BotLevel;
 import com.manaforge.engine.api.EngineTypes.CardRef;
 import com.manaforge.engine.api.EngineTypes.DeckLines;
+import com.manaforge.engine.api.EngineTypes.DeckSpec;
 import com.manaforge.engine.api.EngineTypes.FormatReport;
 import com.manaforge.engine.api.EngineTypes.MatchRecord;
 import com.manaforge.engine.api.EngineTypes.MatchSpec;
@@ -17,6 +18,7 @@ import com.manaforge.engine.tutorial.Tutorial;
 import com.manaforge.mobile.decks.DeckListParser;
 import com.manaforge.mobile.decks.DeckPower;
 import com.manaforge.mobile.decks.DeckProfile;
+import com.manaforge.mobile.decks.StarterDecks;
 import com.manaforge.mobile.images.ImageCache;
 import com.manaforge.mobile.store.AppStore;
 import com.manaforge.mobile.store.AppStore.Deck;
@@ -169,6 +171,8 @@ public final class OfflineApi {
                 store.openTables().stream().filter(table -> !tutorial(table)).map(this::tableSummary).toList())));
         get("/api/tables/stream", (r, m) -> events.stream());
         post("/api/tutorial", (r, m) -> startTutorial());
+        get("/api/play", (r, m) -> Reply.ok(quickPlayView()));
+        post("/api/play", (r, m) -> quickPlay(Json.number(r.json(), "deck_id")));
         post("/api/tables", (r, m) -> createTable(r));
         get("/api/tables/([A-Z0-9]+)", (r, m) -> Reply.ok(tableState(table(m.group(1)))));
         post("/api/tables/([A-Z0-9]+)/close", (r, m) -> closeTable(table(m.group(1))));
@@ -1160,7 +1164,7 @@ public final class OfflineApi {
             throw ApiException.invalid("max_players", "A table has two to four seats.");
         }
         Long life = Json.number(body, "starting_life");
-        int startingLife = life != null ? life.intValue() : "commander".equals(format) ? 40 : 20;
+        int startingLife = life != null ? life.intValue() : startingLife(format);
         Long clock = Json.number(body, "clock_seconds");
         Table table = store.createTable(name, format, maxPlayers, startingLife,
                 clock == null || clock <= 0 ? null : clock.intValue(), store.profile().name());
@@ -1187,6 +1191,89 @@ public final class OfflineApi {
         store.setSeat(table.code(), 1, "bot", null, "easy", Tutorial.BOT_NAME);
         start(table);
         return Reply.created(Map.of("table", tableJson(table, false)));
+    }
+
+    // Play now -----------------------------------------------------------------------------------------------------
+
+    /** How many decks of each kind are tried: checking one is Forge work, and the first nearly always fits. */
+    private static final int TRIED = 10;
+
+    /** The deck the next "Play now" takes. */
+    private Map<String, Object> quickPlayView() {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("deck", quickDeck().map(this::deckSummary).orElse(null));
+        return out;
+    }
+
+    /** A table against the phone's own bot with its match already running, as the server's QuickPlay makes one. */
+    private Reply quickPlay(Long deckId) {
+        if (!engines.ready()) {
+            throw new ApiException(503, "Forge is still loading its cards. Try again in a few seconds.");
+        }
+        Deck deck = deckId != null
+                ? store.deck(deckId).orElseThrow(() -> ApiException.invalid("deck_id", "Deck not found."))
+                : quickDeck().orElseThrow(() -> ApiException.conflict("There is no deck on this device to play."));
+        if (!FORMATS.contains(deck.format())) {
+            throw ApiException.invalid("deck_id", "The bots on this device do not play this format.");
+        }
+        Table table = store.createTable(deck.name(), deck.format(), 2, startingLife(deck.format()), null,
+                store.profile().name());
+        try {
+            store.setSeat(table.code(), 0, "person", deck.id(), null, store.profile().name());
+            seatBot(table, 1, "medium");
+            start(table);
+        } catch (RuntimeException ex) {
+            // Nobody asked for a table: one whose match did not start must not stay in the lobby.
+            closeTable(table);
+            throw ex;
+        }
+        return Reply.created(Map.of("table", tableJson(table, false)));
+    }
+
+    /**
+     * The deck the player sat down with last; else their own deck, the one they changed last first; else a ready one.
+     * A deck that could not start a match today is passed over.
+     */
+    private Optional<Deck> quickDeck() {
+        List<Deck> tried = new ArrayList<>();
+        store.lastDecks(TRIED).forEach(id -> store.deck(id).ifPresent(tried::add));
+        store.decks().stream().filter(deck -> !"starter".equals(deck.origin())).limit(TRIED).forEach(tried::add);
+        for (Deck deck : tried) {
+            if (FORMATS.contains(deck.format()) && canStart(deck)) {
+                return Optional.of(deck);
+            }
+        }
+        List<Deck> starters = store.starterDecks();
+        for (String name : StarterDecks.FIRST) {
+            for (Deck deck : starters) {
+                if (name.equals(deck.name())) {
+                    return Optional.of(deck);
+                }
+            }
+        }
+        return starters.stream().findFirst();
+    }
+
+    /** Whether a match could start with this deck. True while the cards load, when nothing can be checked. */
+    private boolean canStart(Deck deck) {
+        if (!engines.ready()) {
+            return true;
+        }
+        Map<String, Object> legality = legality(deck, store.deckCards(deck.id()));
+        if (legality == null || !Boolean.TRUE.equals(legality.get("legal"))) {
+            return false;
+        }
+        DeckSpec spec = store.deckSpec(deck.id());
+        try {
+            engines.catalog().check(List.of(spec, spec));
+            return engines.catalog().unresolved(spec).isEmpty();
+        } catch (EngineExceptions.UnsupportedDeck unsupported) {
+            return false;
+        }
+    }
+
+    private static int startingLife(String format) {
+        return "commander".equals(format) ? 40 : 20;
     }
 
     private Reply closeTable(Table table) {
