@@ -237,6 +237,33 @@ class OfflineContractTest {
     }
 
     @Test
+    void theLevelCountsEveryMatchFinishedOnThePhone() throws Exception {
+        for (int i = 0; i < 60; i++) {
+            match("lost" + i, "finished", 1);
+        }
+        match("won", "finished", 0);
+        match("drawn", "finished", null);
+        match("open", "running", null);
+        match("broken", "error", null);
+
+        JsonObject progress = json(api.handle(request("GET", "/api/progress", Map.of())).orElseThrow());
+
+        assertEquals(60 * 50 + 120 + 70, progress.get("xp").getAsInt());
+        assertEquals(7, progress.get("level").getAsInt());
+        assertEquals(190, progress.get("xp_in_level").getAsInt());
+        assertEquals(500, progress.get("xp_for_next").getAsInt());
+        assertEquals(60, progress.get("lost").getAsInt());
+        assertEquals(1, progress.get("won").getAsInt());
+        assertEquals(1, progress.get("drawn").getAsInt());
+    }
+
+    private void match(String id, String status, Integer winner) {
+        store.db().update("INSERT INTO matches (match_id, table_code, seed, seats_json, status, forge_revision, "
+                + "winner_seat, created_at, updated_at) VALUES (?, 'T', 1, '[]', ?, 'test', ?, ?, ?)", id, status,
+                winner, Instant.now().toString(), Instant.now().toString());
+    }
+
+    @Test
     void copyingADeckCreatesAPrivateLocalCopyWithItsCards() throws Exception {
         store.saveCommunityDeck(new AppStore.RemoteDeck(77, "Borg", "commander", "Shared", "Borg Queen", "U",
                 "2026-12-10T00:00:00Z", List.of(

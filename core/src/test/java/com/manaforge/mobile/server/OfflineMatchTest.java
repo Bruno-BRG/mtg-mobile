@@ -266,12 +266,21 @@ class OfflineMatchTest {
     private void assertReplays(String base, String code) throws Exception {
         String id = waitForOurPrompt(base, code).get("match_id").getAsString();
         call(base, "GET", "/api/matches/" + id + "/replay/steps", null, 409);
+        call(base, "GET", "/api/matches/" + id + "/progress", null, 409);
         call(base, "POST", "/api/tables/" + code + "/match/concede", "{}", 200);
 
         JsonObject listed = call(base, "GET", "/api/matches", null, 200).getAsJsonObject().getAsJsonArray("matches")
                 .get(0).getAsJsonObject();
         assertEquals(id, listed.get("match_id").getAsString());
         assertEquals("lost", listed.get("result").getAsString());
+
+        // A defeat gives experience too, and it counts for the phone, not for the account.
+        JsonObject progress = call(base, "GET", "/api/matches/" + id + "/progress", null, 200).getAsJsonObject();
+        assertEquals(50, progress.get("gained").getAsInt());
+        assertFalse(progress.get("leveled_up").getAsBoolean());
+        assertEquals("device", progress.getAsJsonObject("progress").get("scope").getAsString());
+        assertEquals(progress.getAsJsonObject("progress"), call(base, "GET", "/api/progress", null, 200));
+
         assertFalse(call(base, "GET", "/api/matches/" + id, null, 200).getAsJsonObject().getAsJsonArray("log").isEmpty());
         call(base, "GET", "/api/matches/" + id + "/export?format=json", null, 200);
         call(base, "GET", "/api/matches/" + id + "/export?format=pdf", null, 422);

@@ -208,6 +208,8 @@ public final class OfflineApi {
         });
 
         get("/api/matches", (r, m) -> matches.list());
+        get("/api/progress", (r, m) -> matches.progress());
+        get("/api/matches/([^/]+)/progress", (r, m) -> matches.progress(m.group(1)));
         get("/api/matches/([^/]+)", (r, m) -> matches.log(m.group(1)));
         get("/api/matches/([^/]+)/export", (r, m) -> matches.export(m.group(1), r.param("format", "")));
         get("/api/matches/([^/]+)/replay", (r, m) -> matches.replay(m.group(1)));
