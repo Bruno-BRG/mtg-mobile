@@ -1,0 +1,103 @@
+name: Publicar APK
+
+# Run by hand. Builds, tests and signs the version in gradle.properties and publishes it with the text of
+# RELEASE_NOTES.md (release.sh). Every phone is then offered the update.
+on:
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: release
+
+jobs:
+    release:
+        name: Publicar
+        if: github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        defaults:
+            run:
+                working-directory: mtg-mobile
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  path: mtg-mobile
+                  persist-credentials: false
+
+            - name: Check the key and the version
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+              run: |
+                  if [ -z "$KEYSTORE" ]; then
+                      echo "::error::Falta a chave. Rode antes o workflow 'Criar chave de assinatura'."
+                      exit 1
+                  fi
+                  version=$(sed -n 's/^app.versionName=//p' gradle.properties)
+                  if gh release view "v$version" > /dev/null 2>&1; then
+                      echo "::error::A versão $version já foi publicada."
+                      exit 1
+                  fi
+                  echo "commit=$(sed -n 's/^manaforge.commit=//p' gradle.properties)" >> "$GITHUB_OUTPUT"
+              id: app
+
+            - uses: actions/checkout@v7
+              with:
+                  repository: ${{ github.repository_owner }}/mtg
+                  ref: ${{ steps.app.outputs.commit }}
+                  path: mtg
+                  persist-credentials: false
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: Check that the server is as new as the app
+              run: node tools/check-server.mjs
+
+            - uses: actions/setup-java@v6
+              with:
+                  distribution: temurin
+                  java-version: '21'
+
+            - name: Build the web app
+              working-directory: mtg
+              run: npm ci && npm run build
+
+            # The catalog is in no repository. The newest APK carries a whole one; the server adds what came after it.
+            - name: Take the card catalog
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh release download --pattern '*.apk' --output "$RUNNER_TEMP/last.apk"
+                  mkdir -p ../mtg/import
+                  unzip -p "$RUNNER_TEMP/last.apk" assets/catalog.sqlite > ../mtg/import/database.sqlite
+                  node tools/fill-catalog.mjs
+
+            - name: Test, before the key is on this machine
+              run: ./gradlew :core:test --console=plain
+
+            - name: Build, sign and publish
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+                  STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+                  KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+                  KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+              run: |
+                  set -euo pipefail
+                  umask 077
+                  store="$RUNNER_TEMP/release.keystore"
+                  trap 'rm -f "$store" ~/.gradle/gradle.properties' EXIT
+                  base64 -d <<< "$KEYSTORE" > "$store"
+                  mkdir -p ~/.gradle
+                  {
+                      echo "manaforge.release.keystore=$store"
+                      echo "manaforge.release.storePassword=$STORE_PASSWORD"
+                      echo "manaforge.release.keyAlias=$KEY_ALIAS"
+                      echo "manaforge.release.keyPassword=$KEY_PASSWORD"
+                  } > ~/.gradle/gradle.properties
+                  unset KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+                  ./release.sh "$(cat RELEASE_NOTES.md)"

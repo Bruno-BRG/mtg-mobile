@@ -1,0 +1,59 @@
+name: Criar chave de assinatura
+
+# Run once, by hand. Makes the key that signs every release and keeps it in this repository's Secrets. The key and its
+# password exist only on this run's machine and in the Secrets: nothing prints them, and GitHub never shows them again.
+#
+# Needs the secret KEY_SETUP_TOKEN: a fine-grained token for this repository alone, with "Secrets: read and write".
+# Delete that token and that secret afterwards.
+on:
+    workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+    group: signing-key
+
+jobs:
+    create:
+        name: Criar a chave
+        if: github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        env:
+            GH_TOKEN: ${{ secrets.KEY_SETUP_TOKEN }}
+            GH_REPO: ${{ github.repository }}
+        steps:
+            - name: Refuse to replace a key
+              run: |
+                  if [ -z "$GH_TOKEN" ]; then
+                      echo "::error::Falta o secret KEY_SETUP_TOKEN."
+                      exit 1
+                  fi
+                  names=$(gh secret list --json name --jq '.[].name')
+                  if grep -qx RELEASE_KEYSTORE_BASE64 <<< "$names"; then
+                      echo "::error::A chave já existe. Trocar a chave obriga todos a desinstalar o app."
+                      exit 1
+                  fi
+
+            - name: Create the key and store it
+              run: |
+                  set -euo pipefail
+                  umask 077
+                  KEY_PASSWORD=$(openssl rand -hex 32)
+                  echo "::add-mask::$KEY_PASSWORD"
+                  export KEY_PASSWORD
+                  store="$RUNNER_TEMP/release.keystore"
+                  trap 'rm -f "$store"' EXIT
+                  keytool -genkeypair -storetype PKCS12 -keystore "$store" -alias manaforge -keyalg RSA -keysize 4096 \
+                      -validity 18250 -dname "CN=ManaForge Mobile" -storepass:env KEY_PASSWORD -keypass:env KEY_PASSWORD
+                  # The keystore goes last: its presence means the key is complete.
+                  printf %s "$KEY_PASSWORD" | gh secret set RELEASE_STORE_PASSWORD
+                  printf %s "$KEY_PASSWORD" | gh secret set RELEASE_KEY_PASSWORD
+                  printf %s manaforge | gh secret set RELEASE_KEY_ALIAS
+                  base64 -w0 "$store" | gh secret set RELEASE_KEYSTORE_BASE64
+                  {
+                      echo "A chave foi criada e está nos Secrets. Agora apague o token e o secret KEY_SETUP_TOKEN."
+                      echo
+                      echo "Impressão digital do certificado (pública):"
+                      keytool -list -v -keystore "$store" -alias manaforge -storepass:env KEY_PASSWORD | grep 'SHA256:'
+                  } >> "$GITHUB_STEP_SUMMARY"

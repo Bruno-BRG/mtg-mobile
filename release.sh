@@ -6,6 +6,8 @@
 # Raise app.versionCode and app.versionName in gradle.properties first: phones only update to a higher version code.
 # Needs the ManaForge checkout beside this one with its web app built (npm run build), its catalog completed
 # (node tools/fill-catalog.mjs), and gh signed in.
+# The workflow .github/workflows/release.yml does all of that on GitHub, with the signing key kept in the Secrets and
+# the notes in RELEASE_NOTES.md. Sign every release there: another key would make every player uninstall the app.
 set -euo pipefail
 cd "$(dirname "$0")"
 
