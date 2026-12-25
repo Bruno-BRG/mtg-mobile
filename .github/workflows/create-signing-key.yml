@@ -4,7 +4,7 @@ name: Criar chave de assinatura
 # password exist only on this run's machine and in the Secrets: nothing prints them, and GitHub never shows them again.
 #
 # Needs the secret KEY_SETUP_TOKEN: a fine-grained token for this repository alone, with "Secrets: read and write".
-# Delete that token and that secret afterwards.
+# The run deletes that secret at its end, and 'Publicar APK' then starts by itself.
 on:
     workflow_dispatch:
 
@@ -52,8 +52,11 @@ jobs:
                   printf %s manaforge | gh secret set RELEASE_KEY_ALIAS
                   base64 -w0 "$store" | gh secret set RELEASE_KEYSTORE_BASE64
                   {
-                      echo "A chave foi criada e está nos Secrets. Agora apague o token e o secret KEY_SETUP_TOKEN."
+                      echo "A chave foi criada e está nos Secrets. O workflow 'Publicar APK' começa sozinho. Agora apague o token no GitHub."
                       echo
                       echo "Impressão digital do certificado (pública):"
                       keytool -list -v -keystore "$store" -alias manaforge -storepass:env KEY_PASSWORD | grep 'SHA256:'
                   } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Delete the setup token's secret
+              run: gh secret delete KEY_SETUP_TOKEN
