@@ -15,7 +15,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.manaforge.mobile"
+        // Not com.manaforge.mobile, the app up to 1.0.11: that one was signed with a key that is gone, and Android
+        // never updates across signatures. Under its own name this app installs beside it and copies its card images
+        // (ImageImporter). If this key is ever lost too, do the same again: a new name here, and a new port and the
+        // old one's in MobileApp.
+        applicationId = "com.manaforge.app"
         minSdk = 26
         targetSdk = 36
         versionCode = providers.gradleProperty("app.versionCode").get().toInt()

@@ -5,6 +5,7 @@ import com.manaforge.engine.api.MatchEngine;
 import com.manaforge.engine.internal.MobileEngines;
 import com.manaforge.mobile.images.ImageCache;
 import com.manaforge.mobile.images.ImageDownloader;
+import com.manaforge.mobile.images.ImageImporter;
 import com.manaforge.mobile.server.LocalServer;
 import com.manaforge.mobile.server.MobileApi;
 import com.manaforge.mobile.server.OfflineApi;
@@ -26,6 +27,8 @@ import java.io.IOException;
 import java.net.BindException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -44,8 +47,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class MobileApp implements AutoCloseable {
 
-    /** The port the web view's origin uses. Fixed, so the UI's local storage (table preferences) survives restarts. */
-    public static final int PORT = 48620;
+    /**
+     * The port the web view's origin uses. Fixed, so the UI's local storage (table preferences) survives restarts, and
+     * not the old app's, so that both can run at once.
+     */
+    public static final int PORT = 48621;
+    /** Where the ManaForge that came before answers, the com.manaforge.mobile package: its images are copied here. */
+    private static final String OLD_APP = "http://127.0.0.1:48620";
     public static final String DEFAULT_SERVER = "https://manaforge.brunorocha.dev.br";
     private static final long WATCH_SECONDS = 15;
     /** How often the decks are brought in line with the account while the server is reachable. */
@@ -61,6 +69,7 @@ public final class MobileApp implements AutoCloseable {
     private final MobileEngines engines;
     private final ImageCache imageCache;
     private final ImageDownloader images;
+    private final ImageImporter importer;
     private final RemoteClient remote;
     private final UpdateChecker updates;
     private final SyncService sync;
@@ -110,8 +119,8 @@ public final class MobileApp implements AutoCloseable {
         engines.startLoading();
 
         imageCache = new ImageCache(new File(data, "images"), catalog);
-        images = new ImageDownloader(imageCache,
-                () -> catalog.translatedPrintings(store.setting(OfflineApi.CARD_LANGUAGE).orElse("")));
+        images = new ImageDownloader(imageCache, this::translatedPrintings);
+        importer = new ImageImporter(imageCache, System.getProperty("manaforge.oldApp", OLD_APP), data);
 
         proxy = new RemoteProxy(serverUrl());
         remote = new RemoteClient(this::serverUrl, () -> proxy.sessionCookie());
@@ -360,6 +369,23 @@ public final class MobileApp implements AutoCloseable {
         });
     }
 
+    private Map<String, String> translatedPrintings() {
+        return catalog.translatedPrintings(store.setting(OfflineApi.CARD_LANGUAGE).orElse(""));
+    }
+
+    /** Copies the images of the old app on this phone, the decks' and the tokens' first. Answers at once. */
+    public void importImages() {
+        images.pause();
+        importer.start(() -> List.of(store.deckScryfallIds(), catalog.tokenIds(), catalog.allScryfallIds()),
+                this::translatedPrintings, () -> {
+                    images.invalidateMissing();
+                    missingAllVersion = -1;
+                    countMissingImages();
+                    platform.oldAppCopied("done".equals(importer.progress().state()));
+                });
+        platform.openOldApp();
+    }
+
     /** True while prepareOffline syncs, before its downloads start. */
     public boolean preparing() {
         return preparing;
@@ -413,6 +439,10 @@ public final class MobileApp implements AutoCloseable {
         return images;
     }
 
+    public ImageImporter importer() {
+        return importer;
+    }
+
     public SyncService sync() {
         return sync;
     }
@@ -435,6 +465,7 @@ public final class MobileApp implements AutoCloseable {
 
     @Override
     public void close() {
+        importer.stop();
         watcher.shutdownNow();
         syncer.shutdownNow();
         server.stop();

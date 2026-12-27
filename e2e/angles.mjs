@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 const [code, w = '1440', h = '900', shot] = process.argv.slice(2);
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: Number(w), height: Number(h) }, deviceScaleFactor: 1 });
-await page.goto(`http://127.0.0.1:48620/tables/${code}`);
+await page.goto(`http://127.0.0.1:48621/tables/${code}`);
 await page.waitForSelector('.stage-plane .table-card', { timeout: 60000 });
 await page.waitForTimeout(2500);
 if (shot) await page.screenshot({ path: shot });

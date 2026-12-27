@@ -4,7 +4,7 @@
 import { chromium } from 'playwright';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-const base = process.argv[2] ?? 'http://127.0.0.1:48620';
+const base = process.argv[2] ?? 'http://127.0.0.1:48621';
 const code = process.argv[3];
 const out = process.argv[4] ?? 'screens';
 mkdirSync(out, { recursive: true });

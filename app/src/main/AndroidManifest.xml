@@ -11,6 +11,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- App updates are APKs from the ManaForge server; Android asks the person before installing each one. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Once its images are copied, the app offers to uninstall the ManaForge it replaces; Android asks first. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+    <!-- The ManaForge that came before, under another signature: its card images are copied from it. -->
+    <queries>
+        <package android:name="com.manaforge.mobile" />
+    </queries>
 
     <!--
         usesCleartextTraffic: the web view talks to the app's own server on 127.0.0.1 over plain http, and a
@@ -53,6 +60,15 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps an open card game match connected, so the player hears when it is their turn." />
+        </service>
+
+        <service
+            android:name=".ImportService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Copies the card images of the app's previous version on this device while that app is on screen." />
         </service>
 
         <activity

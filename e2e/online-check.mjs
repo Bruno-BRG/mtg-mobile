@@ -1,4 +1,4 @@
-// Checks the phone's online mode end to end through its local server (adb forward tcp:48621 tcp:48620), as the web
+// Checks the phone's online mode end to end through its local server (adb forward tcp:48621 tcp:48621), as the web
 // view would: cookies, the CSRF token, sign-up or sign-in, decks, tables and a match against the server's bot.
 // Usage: node online-check.mjs <email> <password>
 const base = 'http://127.0.0.1:48621';

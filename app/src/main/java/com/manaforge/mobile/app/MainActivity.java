@@ -162,7 +162,8 @@ public final class MainActivity extends Activity {
         String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         signIns().edit().putString(VERIFIER, verifier).apply();
         String server = application.app().join().serverUrl().replaceAll("/+$", "");
-        Uri start = Uri.parse(server + "/api/auth/mobile/google?challenge=" + Uri.encode(challengeOf(verifier)));
+        Uri start = Uri.parse(server + "/api/auth/mobile/google?challenge=" + Uri.encode(challengeOf(verifier))
+                + "&app=" + getPackageName());
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, start).addCategory(Intent.CATEGORY_BROWSABLE));
         } catch (ActivityNotFoundException e) {

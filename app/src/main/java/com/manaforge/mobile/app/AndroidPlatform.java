@@ -30,6 +30,9 @@ import java.util.Optional;
 /** The phone side of the app: files, the APK's assets, the network state and the system installer. */
 final class AndroidPlatform implements Platform {
 
+    /** ManaForge up to 1.0.11, signed with a key that is gone. This app cannot replace it, only sit beside it. */
+    private static final String OLD_APP = "com.manaforge.mobile";
+
     private final Context context;
     private final File forgeDir;
     private final TurnAlerts turnAlerts;
@@ -159,6 +162,37 @@ final class AndroidPlatform implements Platform {
     @Override
     public void clearTurnAlert() {
         turnAlerts.clear();
+    }
+
+    @Override
+    public boolean oldAppInstalled() {
+        return openOldAppIntent() != null;
+    }
+
+    private Intent openOldAppIntent() {
+        return context.getPackageManager().getLaunchIntentForPackage(OLD_APP);
+    }
+
+    @Override
+    public void openOldApp() {
+        Intent open = openOldAppIntent();
+        if (open == null) {
+            return;
+        }
+        // The service first: Android lets one start only while this app is on screen.
+        context.startForegroundService(new Intent(context, ImportService.class));
+        context.startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    @Override
+    public void oldAppCopied(boolean done) {
+        ImportService.ended(context, done);
+    }
+
+    @Override
+    public void uninstallOldApp() {
+        context.startActivity(new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", OLD_APP, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     @Override

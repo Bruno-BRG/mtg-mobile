@@ -123,6 +123,21 @@
         "Getting ready…": "Preparando…",
         "Get ready to play offline": "Preparar para jogar offline",
         "Needs a connection.": "Precisa de conexão.",
+        "The old ManaForge is on this device. Copy its card images here instead of downloading them again?": "O ManaForge antigo está neste aparelho. Copiar as imagens dos cards dele em vez de baixar de novo?",
+        "The old ManaForge is on this device. Sign in to your account first; then its card images can be copied here.": "O ManaForge antigo está neste aparelho. Entre na sua conta primeiro; depois dá para copiar as imagens dos cards dele.",
+        "Copy": "Copiar",
+        "Copy from the old app": "Copiar do app antigo",
+        "The old app opens. Leave it on the screen until the copy ends.": "O app antigo vai abrir. Deixe ele na tela até a cópia terminar.",
+        "Open the old app": "Abrir o app antigo",
+        "Stop": "Parar",
+        "{count} images copied · {size} of {total}": "{count} imagens copiadas · {size} de {total}",
+        "Waiting for the old app…": "Esperando o app antigo…",
+        "{count} images copied from the old app.": "{count} imagens copiadas do app antigo.",
+        "Uninstall the old app": "Desinstalar o app antigo",
+        "Uninstalling erases what is only in the old app: offline matches, and decks that are not in your account.": "Desinstalar apaga o que só existe no app antigo: partidas offline e decks que não estão na sua conta.",
+        "There is not enough free space on this device to copy the images.": "Não há espaço livre neste aparelho para copiar as imagens.",
+        "The old app did not answer. Open it, leave it on the screen and try again.": "O app antigo não respondeu. Tente de novo e deixe ele na tela.",
+        "Images from the old app": "Imagens do app antigo",
     };
     const t = (text, values = {}) =>
         ((portuguese && PT[text]) || text).replace(/\{(\w+)\}/g, (whole, name) => (name in values ? values[name] : whole));
@@ -214,7 +229,7 @@
         }
         if (status && followMode(status)) return;
         render();
-        const busy = status && (status.images.progress.state === 'running' || status.sync.running);
+        const busy = status && (status.images.progress.state === 'running' || status.sync.running || copying(status));
         pollTimer = setTimeout(refresh, busy ? FAST_POLL_MS : POLL_MS);
     }
 
@@ -269,7 +284,18 @@
                 el('span', { class: 'mfm-row' },
                     el('button', { class: 'mfm-btn ghost', type: 'button', onclick: () => { dismiss('update-' + update.version); renderBanner(); } }, t('Later')),
                     el('button', { class: 'mfm-btn', type: 'button', onclick: applyUpdate }, t('Update'))));
-        } else if (status.images.missing_decks > 0 && status.images.progress.state !== 'running' && !seen['images-first'] && !onTable()) {
+        } else if (canCopy(status) && !seen['copy-images'] && !onTable()) {
+            next = el('div', { class: 'mfm-banner', role: 'status' },
+                el('span', {}, t('The old ManaForge is on this device. Copy its card images here instead of downloading them again?')),
+                el('span', { class: 'mfm-row' },
+                    el('button', { class: 'mfm-btn ghost', type: 'button', onclick: () => { dismiss('copy-images'); renderBanner(); } }, t('Later')),
+                    el('button', { class: 'mfm-btn', type: 'button', onclick: () => { dismiss('copy-images'); openPanel(); copyImages(); } }, t('Copy'))));
+        } else if (mustSignIn(status) && !seen['sign-in-first'] && !onTable()) {
+            next = el('div', { class: 'mfm-banner', role: 'status' },
+                el('span', {}, t('The old ManaForge is on this device. Sign in to your account first; then its card images can be copied here.')),
+                el('span', { class: 'mfm-row' },
+                    el('button', { class: 'mfm-btn ghost', type: 'button', onclick: () => { dismiss('sign-in-first'); renderBanner(); } }, "OK")));
+        } else if (status.images.missing_decks > 0 && !copying(status) && !mustSignIn(status) && status.images.progress.state !== 'running' && !seen['images-first'] && !onTable()) {
             next = el('div', { class: 'mfm-banner', role: 'status' },
                 el('span', {}, t('Your decks have {count} cards without images (about {size}). Download them now?', { count: status.images.missing_decks, size: mb(status.images.missing_decks * status.images.average_bytes) })),
                 el('span', { class: 'mfm-row' },
@@ -306,6 +332,7 @@
         const body = el('div', { class: 'mfm-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('ManaForge on this device') },
             el('div', { class: 'mfm-head' }, el('h2', {}, 'ManaForge'), el('button', { class: 'mfm-x', type: 'button', 'aria-label': t('Close'), onclick: closePanel }, '×')),
             el('div', { class: 'mfm-cols' },
+            oldAppSection(s),
             el('div', { class: 'mfm-sec' },
                 el('h3', {}, t('Connection')),
                 el('div', { class: 'mfm-row' },
@@ -404,6 +431,36 @@
             s.server_reachable ? null : el('div', { class: 'mfm-muted' }, t('Needs a connection.')));
     }
 
+    const copying = (s) => s.old_app.copy.state === 'running' || s.old_app.copy.state === 'waiting';
+    // The copy starts with the images of the account's decks, so it is offered once the first sync brought them.
+    const canCopy = (s) => s.old_app.installed && s.old_app.copy.state === 'idle' && s.offline.signed_in && s.sync.last_at && !s.sync.running;
+
+    const mustSignIn = (s) => s.old_app.installed && s.old_app.copy.state === 'idle' && !s.offline.signed_in;
+
+    // The ManaForge this app replaces, while it is still installed: its images are copied, then it can go.
+    function oldAppSection(s) {
+        if (!s.old_app.installed) return null;
+        const copy = s.old_app.copy;
+        const percent = copy.total_bytes ? Math.min(100, Math.round((100 * copy.bytes) / copy.total_bytes)) : 0;
+        const button = (text, onclick, ghost) => el('button', { class: ghost ? 'mfm-btn ghost' : 'mfm-btn', type: 'button', onclick }, t(text));
+        return el('div', { class: 'mfm-sec mfm-wide' },
+            el('h3', {}, t('Images from the old app')),
+            copy.state === 'waiting' ? el('div', { class: 'mfm-muted' }, t('Waiting for the old app…')) : null,
+            copy.state === 'running'
+                ? el('div', {}, el('div', { class: 'mfm-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent) }, el('i', { style: `width:${percent}%` })),
+                    el('div', { class: 'mfm-muted' }, t('{count} images copied · {size} of {total}', { count: copy.images, size: mb(copy.bytes), total: mb(copy.total_bytes) })))
+                : null,
+            copy.state === 'done' ? el('div', { class: 'mfm-muted' }, t('{count} images copied from the old app.', { count: copy.images })) : null,
+            copy.problem ? el('div', { class: 'mfm-muted', style: 'color:#e58a7a' }, t(copy.problem)) : null,
+            el('div', { class: 'mfm-muted' }, copy.state === 'done'
+                ? t('Uninstalling erases what is only in the old app: offline matches, and decks that are not in your account.')
+                : t('The old app opens. Leave it on the screen until the copy ends.')),
+            el('div', { class: 'mfm-row', style: 'margin-top:8px' },
+                copying(s)
+                    ? [button('Open the old app', copyImages), button('Stop', stopCopy, true)]
+                    : [button('Copy from the old app', copyImages, copy.state === 'done'), copy.state === 'done' ? button('Uninstall the old app', uninstallOldApp) : null]));
+    }
+
     async function act(work) {
         try {
             await work();
@@ -422,6 +479,13 @@
     const syncNow = () => act(() => api('POST', 'sync'));
     const downloadImages = (scope) => act(() => api('POST', 'images/download', { scope }));
     const pauseImages = () => act(() => api('POST', 'images/pause'));
+    // Asked first, so that the copy can show how far it is while the old app is on the screen.
+    const copyImages = () => act(async () => {
+        await api('POST', 'turn-alert', { event: 'allow' });
+        return api('POST', 'images/import');
+    });
+    const stopCopy = () => act(() => api('POST', 'images/import/stop'));
+    const uninstallOldApp = () => act(() => api('POST', 'old-app/uninstall'));
     const prepareOffline = () => act(() => api('POST', 'offline/prepare', { every_card: everyCard }));
     const checkUpdate = () => act(() => api('POST', 'update/check'));
     const applyUpdate = () => act(() => api('POST', 'update/apply'));
