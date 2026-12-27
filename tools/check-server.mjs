@@ -3,7 +3,7 @@
 //   node tools/check-server.mjs [server] [text the server's web app must hold]
 const server = (process.argv[2] ?? 'https://manaforge.brunorocha.dev.br').replace(/\/+$/, '');
 // The newest route the pages use. Change it when a release needs a newer server.
-const needed = process.argv[3] ?? '/api/progress';
+const needed = process.argv[3] ?? '/api/mobile/apk';
 
 async function text(path) {
     const response = await fetch(new URL(path, `${server}/`), { signal: AbortSignal.timeout(60_000) });

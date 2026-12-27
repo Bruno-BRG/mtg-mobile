@@ -3,7 +3,7 @@
 import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
 
-const base = 'http://127.0.0.1:48620';
+const base = 'http://127.0.0.1:48621';
 const code = process.argv[2] ?? 'LUHWL7';
 const out = 'C:/dev/pessoal/mtg-mobile/build/shots-tilt26';
 mkdirSync(out, { recursive: true });

@@ -65,6 +65,21 @@ public final class MobileApi {
                 app.images().pause();
                 yield Reply.ok(status());
             }
+            case "POST images/import" -> {
+                if (!app.platform().oldAppInstalled()) {
+                    throw ApiException.notFound("The old app is not on this device.");
+                }
+                app.importImages();
+                yield Reply.ok(status());
+            }
+            case "POST images/import/stop" -> {
+                app.importer().stop();
+                yield Reply.ok(status());
+            }
+            case "POST old-app/uninstall" -> {
+                app.platform().uninstallOldApp();
+                yield Reply.ok(status());
+            }
             case "POST turn-alert" -> Reply.ok(Map.of("allowed", turnAlert(request)));
             case "POST sync" -> Reply.ok(Map.of("result", app.sync().run(), "status", status()));
             case "POST update/check" -> {
@@ -184,6 +199,11 @@ public final class MobileApi {
         images.put("average_bytes", averageImageBytes());
         images.put("progress", app.images().progress());
         out.put("images", images);
+
+        var old = new LinkedHashMap<String, Object>();
+        old.put("installed", app.platform().oldAppInstalled());
+        old.put("copy", app.importer().progress());
+        out.put("old_app", old);
 
         var offline = new LinkedHashMap<String, Object>();
         offline.put("preparing", app.preparing());

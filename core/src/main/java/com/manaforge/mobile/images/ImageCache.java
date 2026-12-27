@@ -199,7 +199,8 @@ public final class ImageCache {
         }
     }
 
-    private void store(String scryfallId, String size, byte[] bytes) throws IOException {
+    /** Writes an image that came from somewhere else than a download: the old app on this phone. */
+    void store(String scryfallId, String size, byte[] bytes) throws IOException {
         File file = file(scryfallId, size);
         Files.createDirectories(file.getParentFile().toPath());
         File partial = new File(file.getPath() + ".part");

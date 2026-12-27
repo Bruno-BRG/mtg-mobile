@@ -2,13 +2,13 @@
 // The app's page follows the match by itself (server-sent events); this script only answers the person's prompts
 // over HTTP and takes screenshots with adb. Driving the web view over the DevTools protocol crashed the emulator.
 //
-// Usage: adb forward tcp:48620 tcp:48620; ADB=<adb path> node device.mjs <table code> [out dir]
+// Usage: adb forward tcp:48621 tcp:48621; ADB=<adb path> node device.mjs <table code> [out dir]
 // The table must have a deck in seat 0 and a bot in seat 1; a match is started if none is open.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 const [code, out = '../build/device'] = process.argv.slice(2);
-const base = 'http://127.0.0.1:48620';
+const base = 'http://127.0.0.1:48621';
 const adb = process.env.ADB ?? 'adb';
 mkdirSync(out, { recursive: true });
 
@@ -24,7 +24,7 @@ const match = async () => (await api(`/api/tables/${code}/match`)).body.match;
 if (!(await match())) {
   await api(`/api/tables/${code}/start`, { method: 'POST' });
 }
-execFileSync(adb, ['shell', 'am', 'start', '-n', 'com.manaforge.mobile/.app.MainActivity', '--es', 'path',
+execFileSync(adb, ['shell', 'am', 'start', '-n', 'com.manaforge.app/com.manaforge.mobile.app.MainActivity', '--es', 'path',
   `/tables/${code}`]);
 await sleep(5000);
 shot('02-table-start');

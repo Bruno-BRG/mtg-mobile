@@ -4,7 +4,7 @@
 import http from 'node:http';
 
 const port = Number(process.argv[2] ?? 8099);
-const link = 'intent://auth?code=test-code#Intent;scheme=manaforge;package=com.manaforge.mobile;end';
+const link = 'intent://auth?code=test-code#Intent;scheme=manaforge;package=com.manaforge.app;end';
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>ManaForge</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0e0e10;color:#ededef;font:16px/1.5 system-ui,sans-serif;text-align:center}

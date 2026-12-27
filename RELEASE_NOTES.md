@@ -1,4 +1,13 @@
-**Atenção: esta versão não instala por cima da 1.0.10 ou de uma mais antiga.** A assinatura do app mudou. Desinstale o app antigo e depois instale este APK. Desinstalar apaga tudo o que existe só no aparelho: partidas offline, imagens baixadas e decks que não estão na sua conta. O que está na sua conta volta quando você entrar de novo. As próximas versões voltam a atualizar normalmente.
+**Este app instala ao lado do antigo. Não desinstale o antigo antes de copiar as imagens.** A assinatura mudou, e o Android não deixa um app substituir outro com assinatura diferente. Por isso esta versão tem um nome interno novo e copia as imagens dos cards do app antigo, sem baixar de novo.
+
+Como passar para o app novo:
+
+1. Instale este APK. Ficam dois apps ManaForge no aparelho.
+2. Abra o novo e entre na sua conta.
+3. Toque em "Copiar" quando ele perguntar. O app antigo abre: deixe ele na tela até aparecer "Imagens copiadas".
+4. Volte ao app novo, abra o painel (o botão "Online" no canto) e toque em "Desinstalar o app antigo".
+
+O aparelho precisa de espaço livre para as duas cópias até o passo 4. Desinstalar apaga o que só existe no app antigo: partidas offline e decks que não estão na sua conta.
 
 Novidades:
 

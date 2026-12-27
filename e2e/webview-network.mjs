@@ -18,19 +18,19 @@ ws.onmessage = (e) => {
     switch (msg.method) {
         case 'Network.requestWillBeSent':
             urls.set(p.requestId, p.request.url);
-            if (/stream/.test(p.request.url)) console.log(at(), 'open   ', p.request.url.replace('http://127.0.0.1:48620', ''));
+            if (/stream/.test(p.request.url)) console.log(at(), 'open   ', p.request.url.replace('http://127.0.0.1:48621', ''));
             break;
         case 'Network.responseReceived':
-            if (/stream/.test(p.response.url)) console.log(at(), 'answer ', p.response.status, p.response.url.replace('http://127.0.0.1:48620', ''), JSON.stringify(p.response.headers));
+            if (/stream/.test(p.response.url)) console.log(at(), 'answer ', p.response.status, p.response.url.replace('http://127.0.0.1:48621', ''), JSON.stringify(p.response.headers));
             break;
         case 'Network.requestWillBeSentExtraInfo':
             if (/stream/.test(urls.get(p.requestId) ?? '')) console.log(at(), 'reqhdr ', JSON.stringify(p.headers));
             break;
         case 'Network.dataReceived':
-            if (/stream/.test(urls.get(p.requestId) ?? '')) console.log(at(), 'bytes  ', p.dataLength, p.encodedDataLength, (urls.get(p.requestId) ?? '').replace('http://127.0.0.1:48620', ''));
+            if (/stream/.test(urls.get(p.requestId) ?? '')) console.log(at(), 'bytes  ', p.dataLength, p.encodedDataLength, (urls.get(p.requestId) ?? '').replace('http://127.0.0.1:48621', ''));
             break;
         case 'Network.eventSourceMessageReceived':
-            console.log(at(), 'event  ', p.eventName, (urls.get(p.requestId) ?? '').replace('http://127.0.0.1:48620', ''), p.data.length, 'B');
+            console.log(at(), 'event  ', p.eventName, (urls.get(p.requestId) ?? '').replace('http://127.0.0.1:48621', ''), p.data.length, 'B');
             break;
         case 'Network.loadingFailed':
             if (/stream/.test(urls.get(p.requestId) ?? '')) console.log(at(), 'failed ', urls.get(p.requestId), p.errorText);

@@ -60,6 +60,23 @@ public interface Platform {
 
     default void clearTurnAlert() {}
 
+    /** Whether the ManaForge that came before this one, under another package name, is still installed. */
+    default boolean oldAppInstalled() {
+        return false;
+    }
+
+    /**
+     * Opens the old app and keeps this one running behind it: Android stops an app that is not on screen, and both
+     * have to run while the images are copied. Called again to go on with a copy that waits.
+     */
+    default void openOldApp() {}
+
+    /** The copy is over: done with all images, or stopped. */
+    default void oldAppCopied(boolean done) {}
+
+    /** Opens Android's own question whether to uninstall the old app. */
+    default void uninstallOldApp() {}
+
     /** Opens a SQLite file. Android overrides this with the system SQLite. */
     default SqlDriver openDatabase(File file) {
         return new JdbcDriver(file);
